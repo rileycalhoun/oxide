@@ -6,6 +6,8 @@ baseurl: /oxide
 url: https://rileycalhoun.github.io
 header_pages:
   - architecture.md
+  - terminal.md
   - android-host.md
+  - building.md
   - roadmap.md
   - security.md

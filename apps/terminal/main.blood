@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Oxide Terminal entry point: native single-window runtime over Blood ui/terminal stack.
+namespace terminal
+
+pub const VERSION: str = "0.1.0"
+
+fn startup_app() -> TerminalApp needs { std.sys.Env, std.sys.Fs, pty.PtySys, std.os.Libc } {
+    let cfg = load_config()
+    let base = TerminalApp.new(1100.0, 720.0)
+    let app = TerminalApp.with_config(move base, cfg)
+    app.start_pending()
+    app
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.FsSys,
+        std.sys.SystemStdio,
+        std.sys.SystemProcess,
+        std.os.Libc,
+        pty.PtySys,
+        ui.WindowHost,
+    } {
+        std.sys.Process.ignore_sigpipe()
+        let app = startup_app()
+        let launch = oxide.app.Launch {
+            title: "Oxide Terminal",
+            width: 1100.0,
+            height: 720.0,
+            min_width: 420.0,
+            min_height: 260.0,
+            capacity: 512u64,
+            appearance: if app.config.dark { .Dark } else { .Light },
+            tabbed: std.os.target_os() == 1u8,
+        }
+        oxide.app.run(launch, move app, .Some(Msg.FocusRoot),
+            |mut s, mut sh| { s.on_frame_io(mut sh) })
+    }
+}

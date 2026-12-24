@@ -1,0 +1,16 @@
+Package {
+    name: "terminal"
+    version: "0.1.0"
+    entry: "terminal.main"
+    deps: [
+        Dep { name: "oxide.app" }
+        Dep { name: "ui.terminal", source: .Blood, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "vt", source: .Blood, caps: [.Env] }
+        Dep { name: "pty", source: .Blood, allow_ffi: true }
+        Dep { name: "toml", source: .Blood }
+    ]
+    test_deps: [Dep { name: "oxide.test" }]
+    ffi: .Some { value: Ffi { symbols: [] } }
+}

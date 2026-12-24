@@ -1,0 +1,1399 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Terminal slice 1 application state, update loop, lifecycle hooks, and polished themed UI built
+/// directly on Blood's ui.terminal pane state (vt/vt core, selection/search/clipboard/IME/Kitty).
+namespace terminal
+
+@derive(Show)
+pub enum Msg {
+    Noop
+    FocusRoot
+    Key { key: ui.KeyIn, mods: ui.Mods, repeat: bool }
+    KeyUp { key: ui.KeyIn, mods: ui.Mods }
+    Text { text: str }
+    Composing { text: str, caret: u64 }
+    PointerDown { pane: u64, x: f32, y: f32, button: u8, clicks: u32, mods: ui.Mods }
+    PointerUp { pane: u64, x: f32, y: f32, button: u8, mods: ui.Mods }
+    PointerMove { pane: u64, x: f32, y: f32, mods: ui.Mods }
+    Wheel { pane: u64, x: f32, y: f32, dy: f32, dx: f32, precise: bool, mods: ui.Mods }
+    RootFocus(bool)
+    TabSelect(u64)
+    OpenPalette
+    OpenSettings
+    CloseOverlay
+    Execute(Action)
+    FontStep(i8)
+    ScrollbackCycle
+    Quit
+}
+
+pub struct PaneWrite {
+    pub pane: u64
+    pub bytes: std.bytes.Bytes
+}
+
+pub struct PaneResize {
+    pub pane: u64
+    pub size: vt.GridSize
+    pub pixels: Option<vt.PixelSize>
+}
+
+pub struct PaneEntry {
+    pub id: u64
+    pub pane: ui.terminal.PaneState
+    pub alive: bool
+    pub title: str
+    pub cwd: str
+    pub needs_spawn: bool
+    pub running: bool
+    pub exited: bool
+    pub exit_text: str
+}
+
+pub struct TerminalApp {
+    pub config: TerminalConfig
+    pub config_dirty: bool
+    pub tabs: Vec<Tab>
+    pub panes: Vec<PaneEntry>
+    pub sessions: Vec<u64>
+    pub next_tab_id: u64
+    pub active_tab_index: u64
+    pub view_w: f32
+    pub view_h: f32
+    pub inset_left: f32
+    pub inset_top: f32
+    pub inset_right: f32
+    pub inset_bottom: f32
+    pub palette_open: bool
+    pub palette_query: str
+    pub palette_selected: u64
+    pub settings_open: bool
+    pub now_ns: u64
+    pub platform: ui.terminal.HostPlatform
+    pub pending_writes: Vec<PaneWrite>
+    pub pending_resizes: Vec<PaneResize>
+    pub pending_clipboard: Option<str>
+    pub pending_paste: bool
+    pub pending_bell: bool
+    pub title_dirty: bool
+    pub desired_title: str
+    pub shutting_down: bool
+    pub scroll_accum: f32
+    pub metrics: ui.terminal.CellMetrics
+    pub metrics_font_size: f32
+    pub metrics_scale: f32
+    pub last_password_check_ns: u64
+    pub last_ime_rect: ui.Rect
+    pub last_ime_active: bool
+    pub spawn_attempted: Vec<bool>
+}
+
+pub fn root_focus_id() -> ui.Id { ui.Id.root().child("term_app") }
+
+fn theme_kind(dark: bool) -> ui.terminal.ThemeKind { if dark { .Dark } else { .Light } }
+
+fn make_pane(config: TerminalConfig, platform: ui.terminal.HostPlatform) -> ui.terminal.PaneState {
+    let theme = theme_kind(config.dark)
+    let p = ui.terminal.PaneState.with_scrollback(24u64, 80u64, theme, config.scrollback_lines, platform)
+    p.copy_on_select = config.copy_on_select
+    p.cursor_blink_enabled = config.cursor_blink
+    p
+}
+
+pub fn TerminalApp.new(width: f32, height: f32) -> TerminalApp {
+    let cfg = TerminalConfig.default()
+    let platform = ui.terminal.HostPlatform.current()
+    let app = TerminalApp {
+        config: cfg.clone(),
+        config_dirty: false,
+        tabs: Vec.with_capacity<Tab>(4u64),
+        panes: Vec.with_capacity<PaneEntry>(8u64),
+        sessions: Vec.with_capacity<u64>(8u64),
+        next_tab_id: 1u64,
+        active_tab_index: 0u64,
+        view_w: width,
+        view_h: height,
+        inset_left: 0.0,
+        inset_top: 0.0,
+        inset_right: 0.0,
+        inset_bottom: 0.0,
+        palette_open: false,
+        palette_query: "",
+        palette_selected: 0u64,
+        settings_open: false,
+        now_ns: 0u64,
+        platform,
+        pending_writes: Vec.with_capacity<PaneWrite>(8u64),
+        pending_resizes: Vec.with_capacity<PaneResize>(8u64),
+        pending_clipboard: .None,
+        pending_paste: false,
+        pending_bell: false,
+        title_dirty: false,
+        desired_title: "Oxide Terminal",
+        shutting_down: false,
+        scroll_accum: 0.0,
+        metrics: ui.terminal.CellMetrics.default_mono(),
+        metrics_font_size: 13.0,
+        metrics_scale: 1.0,
+        last_password_check_ns: 0u64,
+        last_ime_rect: ui.Rect.zero(),
+        last_ime_active: false,
+        spawn_attempted: Vec.with_capacity<bool>(8u64),
+    }
+    let pane = make_pane(app.config, app.platform)
+    let pid = app.panes.len()
+    app.panes.push(PaneEntry {
+        id: pid, pane, alive: true, title: "", cwd: "", needs_spawn: true,
+        running: false, exited: false, exit_text: "",
+    })
+    app.sessions.push(0u64)
+    app.spawn_attempted.push(false)
+    let tab = Tab.new(0u64, pid, "Terminal")
+    app.tabs.push(tab)
+    app.next_tab_id = 1u64
+    app.mark_title()
+    app
+}
+
+pub fn TerminalApp.with_config(move app: TerminalApp, cfg: TerminalConfig) -> TerminalApp {
+    app.config = cfg.clone()
+    app.config_dirty = false
+    let kind = theme_kind(app.config.dark)
+    for i in 0..app.panes.len() {
+        if app.panes[i].alive {
+            app.panes[i].pane.set_theme(kind)
+            app.panes[i].pane.copy_on_select = app.config.copy_on_select
+            app.panes[i].pane.cursor_blink_enabled = app.config.cursor_blink
+        }
+    }
+    app.mark_title()
+    app
+}
+
+pub fn TerminalApp.active_pane_id(app: TerminalApp) -> u64 {
+    if app.active_tab_index < app.tabs.len() {
+        app.tabs[app.active_tab_index].active_pane
+    } else { 0u64 }
+}
+
+pub fn TerminalApp.set_insets(mut app: TerminalApp, left: f32, top: f32, right: f32, bottom: f32) {
+    let l = if std.f32.is_finite(left) && left > 0.0 { left } else { 0.0 }
+    let t = if std.f32.is_finite(top) && top > 0.0 { top } else { 0.0 }
+    let r = if std.f32.is_finite(right) && right > 0.0 { right } else { 0.0 }
+    let b = if std.f32.is_finite(bottom) && bottom > 0.0 { bottom } else { 0.0 }
+    app.inset_left = l
+    app.inset_top = t
+    app.inset_right = r
+    app.inset_bottom = b
+    update_all_layout(mut app)
+}
+
+fn tab_layout_inset(app: TerminalApp, tab: Tab) -> Vec<PaneRect> {
+    let inner_w = app.view_w - app.inset_left - app.inset_right
+    let inner_h = app.view_h - app.inset_top - app.inset_bottom
+    let w = if inner_w > 1.0 { inner_w } else { 1.0 }
+    let h = if inner_h > 1.0 { inner_h } else { 1.0 }
+    let rects = layout_tab(tab, w, h)
+    let n = rects.len()
+    let i: u64 = 0u64
+    while i < n {
+        rects[i].x = rects[i].x + app.inset_left
+        rects[i].y = rects[i].y + app.inset_top
+        i += 1u64
+    }
+    rects
+}
+
+pub fn TerminalApp.active_rects(app: TerminalApp) -> Vec<PaneRect> {
+    if app.active_tab_index < app.tabs.len() {
+        tab_layout_inset(app, app.tabs[app.active_tab_index])
+    } else {
+        Vec.new<PaneRect>()
+    }
+}
+
+pub fn TerminalApp.mark_title(mut app: TerminalApp) {
+    let pid = app.active_pane_id()
+    let title = "Oxide Terminal"
+    if pid < app.panes.len() && app.panes[pid].alive {
+        let p = app.panes[pid]
+        if p.title.len() > 0u64 {
+            title = std.text.concat(p.title, " - Oxide Terminal")
+        } else if p.cwd.len() > 0u64 {
+            title = std.text.concat(p.cwd, " - Oxide Terminal")
+        }
+    }
+    if app.desired_title != title {
+        app.desired_title = title
+        app.title_dirty = true
+    }
+}
+
+fn process_actions(mut app: TerminalApp, pane_id: u64, move actions: Vec<ui.terminal.PaneAction>) {
+    for act in move actions {
+        match move act {
+            .SendBytes(bytes) => {
+                app.pending_writes.push(PaneWrite { pane: pane_id, bytes: move bytes })
+            }
+            .ResizePty { size, pixels } => {
+                app.pending_resizes.push(PaneResize { pane: pane_id, size, pixels })
+            }
+            .CopyText(text) => {
+                app.pending_clipboard = .Some(move text)
+            }
+            .RequestPaste => {
+                app.pending_paste = true
+            }
+            .Bell => {
+                app.pending_bell = true
+            }
+            .TitleChanged(title) => {
+                if pane_id < app.panes.len() { app.panes[pane_id].title = move title }
+                app.mark_title()
+            }
+            .CwdChanged(cwd) => {
+                if pane_id < app.panes.len() { app.panes[pane_id].cwd = move cwd }
+                app.mark_title()
+            }
+            .OpenLink(_) => {}
+            .OscExt(_) => {}
+            .TmuxControl(_) => {}
+        }
+    }
+}
+
+fn send_pane_input(mut app: TerminalApp, pane_id: u64, input: ui.terminal.PaneInput) {
+    if pane_id >= app.panes.len() || !app.panes[pane_id].alive { return }
+    let now = app.now_ns
+    let actions: Vec<ui.terminal.PaneAction> = Vec.with_capacity<ui.terminal.PaneAction>(4u64)
+    app.panes[pane_id].pane.handle_input(input, now, mut actions)
+    process_actions(mut app, pane_id, move actions)
+}
+
+fn mods_to_vt(app: TerminalApp, m: ui.Mods) -> vt.KeyMods {
+    match app.platform {
+        .MacOs => vt.KeyMods {
+            shift: m.shift, alt: m.opt, ctrl: m.ctrl, super_key: m.cmd,
+            caps_lock: false, num_lock: false, alt_side: .Either,
+        }
+        .Other => vt.KeyMods {
+            shift: m.shift, alt: m.opt, ctrl: m.cmd, super_key: m.ctrl,
+            caps_lock: false, num_lock: false, alt_side: .Either,
+        }
+    }
+}
+
+fn key_to_vt(key: ui.KeyIn, mods: vt.KeyMods, text: str) -> Option<vt.Key> {
+    let _ = mods
+    let _ = text
+    match key {
+        .Tab => Option<vt.Key>.Some(vt.Key.Tab)
+        .Enter => Option<vt.Key>.Some(vt.Key.Enter)
+        .Escape => Option<vt.Key>.Some(vt.Key.Escape)
+        .Backspace => Option<vt.Key>.Some(vt.Key.Backspace)
+        .Space => Option<vt.Key>.Some(vt.Key.Char(32u32))
+        .Delete => Option<vt.Key>.Some(vt.Key.Delete)
+        .Home => Option<vt.Key>.Some(vt.Key.Home)
+        .End => Option<vt.Key>.Some(vt.Key.End)
+        .PageUp => Option<vt.Key>.Some(vt.Key.PageUp)
+        .PageDown => Option<vt.Key>.Some(vt.Key.PageDown)
+        .Left => Option<vt.Key>.Some(vt.Key.Left)
+        .Right => Option<vt.Key>.Some(vt.Key.Right)
+        .Up => Option<vt.Key>.Some(vt.Key.Up)
+        .Down => Option<vt.Key>.Some(vt.Key.Down)
+        .F { n } => Option<vt.Key>.Some(vt.Key.F(n))
+        .Char { ch } => Option<vt.Key>.Some(vt.Key.Char(ch))
+        .Hotkey { .. } => Option<vt.Key>.None
+    }
+}
+
+fn is_printable_key(key: ui.KeyIn) -> Option<u32> {
+    match key {
+        .Char { ch } => {
+            if ch >= 32u32 && ch != 127u32 { .Some(ch) } else { .None }
+        }
+        .Space => .Some(32u32)
+        _ => .None
+    }
+}
+
+fn send_key(mut app: TerminalApp, pane_id: u64, key: ui.KeyIn, mods: ui.Mods, repeat: bool, release: bool) {
+    let vm = mods_to_vt(app, mods)
+    let chord = mods.cmd || mods.ctrl || mods.opt
+    let text: str = if !chord && !release {
+        match is_printable_key(key) {
+            .Some(cp) => std.text.from_scalar(cp),
+            .None => ""
+        }
+    } else { "" }
+    let vt_key_opt = key_to_vt(key, vm, text)
+    let .Some(vt_key) = vt_key_opt else { return }
+    let action: vt.KeyAction = if release { .Release } else if repeat { .Repeat } else { .Press }
+    let ev = vt.KeyEvent {
+        key: vt_key,
+        mods: vm,
+        action,
+        text,
+        shifted_key: .None,
+        base_layout_key: .None,
+    }
+    // Space arrives as Key(Space) with no EV_TEXT on some hosts; attach a space scalar.
+    send_pane_input(mut app, pane_id, .Key(ev))
+}
+
+fn pick_pane_rect(app: TerminalApp, x: f32, y: f32) -> Option<PaneRect> {
+    let rects = app.active_rects()
+    hit_pane(rects.view_of(), x, y)
+}
+
+fn update_split_layout(mut app: TerminalApp, tab_index: u64) {
+    if tab_index >= app.tabs.len() { return }
+    let rects = tab_layout_inset(app, app.tabs[tab_index])
+    for r in rects {
+        let pid = r.pane
+        if pid >= app.panes.len() || !app.panes[pid].alive { continue }
+        let now = app.now_ns
+        let actions: Vec<ui.terminal.PaneAction> = Vec.with_capacity<ui.terminal.PaneAction>(2u64)
+        app.panes[pid].pane.handle_input(.Resize { width_pt: r.w, height_pt: r.h }, now, mut actions)
+        process_actions(mut app, pid, move actions)
+    }
+}
+
+pub fn TerminalApp.refresh_layout(mut app: TerminalApp) {
+    update_all_layout(mut app)
+}
+
+fn update_all_layout(mut app: TerminalApp) {
+    for ti in 0..app.tabs.len() {
+        update_split_layout(mut app, ti)
+    }
+}
+
+fn sync_pane_focus(mut app: TerminalApp) {
+    let active_ti = app.active_tab_index
+    let active_pid = app.active_pane_id()
+    for pid in 0..app.panes.len() {
+        if !app.panes[pid].alive { continue }
+        let want = false
+        if pid == active_pid && active_ti < app.tabs.len() {
+            // Only active tab's pane is focused.
+            want = true
+        }
+        if app.palette_open || app.settings_open { want = false }
+        if app.panes[pid].pane.focused != want {
+            send_pane_input(mut app, pid, .Focus(want))
+        }
+    }
+}
+
+fn new_pane(mut app: TerminalApp) -> u64 {
+    let pid = app.panes.len()
+    let pane = make_pane(app.config, app.platform)
+    let size = if pid > 0u64 && app.panes[0].alive {
+        let s = app.panes[0].pane.term.size()
+        s
+    } else { vt.GridSize.new(24u64, 80u64) }
+    app.panes.push(PaneEntry {
+        id: pid, pane, alive: true, title: "", cwd: "", needs_spawn: true,
+        running: false, exited: false, exit_text: "",
+    })
+    app.sessions.push(0u64)
+    app.spawn_attempted.push(false)
+    let _ = size
+    pid
+}
+
+fn kill_pane_marks(mut app: TerminalApp, pid: u64) {
+    if pid < app.panes.len() {
+        app.panes[pid].alive = false
+        app.panes[pid].needs_spawn = false
+        // Live PTY session teardown is performed by the IO layer on the next tick/frame.
+    }
+}
+
+fn close_tab_index(mut app: TerminalApp, ti: u64) {
+    if ti >= app.tabs.len() { return }
+    let tab = app.tabs[ti]
+    for r in tab_layout_inset(app, tab) {
+        kill_pane_marks(mut app, r.pane)
+    }
+    try { let _ = app.tabs.remove(ti)? } catch { std.NotFound { .. } => {} }
+    if app.tabs.len() == 0u64 {
+        app.active_tab_index = 0u64
+        return
+    }
+    if app.active_tab_index >= app.tabs.len() {
+        app.active_tab_index = app.tabs.len() - 1u64
+    } else if ti < app.active_tab_index {
+        app.active_tab_index -= 1u64
+    }
+    sync_pane_focus(mut app)
+    update_split_layout(mut app, app.active_tab_index)
+    app.mark_title()
+}
+
+fn close_active_pane(mut app: TerminalApp) {
+    if app.active_tab_index >= app.tabs.len() { return }
+    let ti = app.active_tab_index
+    let pid = app.tabs[ti].active_pane
+    if app.tabs[ti].pane_count() <= 1u64 {
+        close_tab_index(mut app, ti)
+        return
+    }
+    kill_pane_marks(mut app, pid)
+    let removed = app.tabs[ti].remove_pane(pid)
+    if !removed {
+        close_tab_index(mut app, ti)
+        return
+    }
+    app.tabs[ti].active_pane = app.tabs[ti].active_pane
+    sync_pane_focus(mut app)
+    update_split_layout(mut app, ti)
+    app.mark_title()
+}
+
+fn split_active_pane(mut app: TerminalApp, dir: SplitDir) {
+    if app.active_tab_index >= app.tabs.len() { return }
+    let ti = app.active_tab_index
+    let pid = new_pane(mut app)
+    let ok = app.tabs[ti].split(pid, dir)
+    if !ok {
+        kill_pane_marks(mut app, pid)
+        return
+    }
+    sync_pane_focus(mut app)
+    update_split_layout(mut app, ti)
+    app.mark_title()
+}
+
+fn select_tab(mut app: TerminalApp, index: u64) {
+    if index >= app.tabs.len() { return }
+    if app.active_tab_index != index {
+        app.active_tab_index = index
+        sync_pane_focus(mut app)
+        update_split_layout(mut app, index)
+        app.mark_title()
+    }
+}
+
+fn apply_theme_config(mut app: TerminalApp) {
+    let kind = theme_kind(app.config.dark)
+    for pid in 0..app.panes.len() {
+        if app.panes[pid].alive {
+            app.panes[pid].pane.set_theme(kind)
+            app.panes[pid].pane.copy_on_select = app.config.copy_on_select
+            app.panes[pid].pane.cursor_blink_enabled = app.config.cursor_blink
+        }
+    }
+}
+
+pub fn TerminalApp.handle_action(mut app: TerminalApp, action: Action) {
+    match action {
+        .NewTab => {
+            let pid = new_pane(mut app)
+            let id = app.next_tab_id
+            app.next_tab_id += 1u64
+            app.tabs.push(Tab.new(id, pid, "Terminal"))
+            app.active_tab_index = app.tabs.len() - 1u64
+            sync_pane_focus(mut app)
+            update_split_layout(mut app, app.active_tab_index)
+            app.mark_title()
+        }
+        .ClosePane => close_active_pane(mut app),
+        .CloseTab => close_tab_index(mut app, app.active_tab_index),
+        .SplitRight => split_active_pane(mut app, .Horizontal),
+        .SplitDown => split_active_pane(mut app, .Vertical),
+        .FocusLeft => focus_active_dir(mut app, 0i8),
+        .FocusRight => focus_active_dir(mut app, 1i8),
+        .FocusUp => focus_active_dir(mut app, 2i8),
+        .FocusDown => focus_active_dir(mut app, 3i8),
+        .NextTab => {
+            if app.tabs.len() > 1u64 {
+                let next = (app.active_tab_index + 1u64) % app.tabs.len()
+                select_tab(mut app, next)
+            }
+        }
+        .PrevTab => {
+            if app.tabs.len() > 1u64 {
+                let next = if app.active_tab_index == 0u64 { app.tabs.len() - 1u64 } else { app.active_tab_index - 1u64 }
+                select_tab(mut app, next)
+            }
+        }
+        .SelectTab(n) => select_tab(mut app, n),
+        .PrevPrompt => {
+            let pid = app.active_pane_id()
+            send_pane_input(mut app, pid, .JumpPrompt(-1i64))
+        }
+        .NextPrompt => {
+            let pid = app.active_pane_id()
+            send_pane_input(mut app, pid, .JumpPrompt(1i64))
+        }
+        .OpenPalette => {
+            app.palette_open = true
+            app.settings_open = false
+            app.palette_query = ""
+            app.palette_selected = 0u64
+            sync_pane_focus(mut app)
+        }
+        .OpenSettings => {
+            app.settings_open = true
+            app.palette_open = false
+            sync_pane_focus(mut app)
+        }
+        .Find => {
+            let pid = app.active_pane_id()
+            send_pane_input(mut app, pid, .OpenFind)
+        }
+        .CopySelection => {
+            let pid = app.active_pane_id()
+            send_pane_input(mut app, pid, .Copy)
+        }
+        .PasteClipboard => {
+            app.pending_paste = true
+        }
+        .ClearScrollback => {
+            let pid = app.active_pane_id()
+            if pid < app.panes.len() && app.panes[pid].alive {
+                app.panes[pid].pane.clear_scrollback()
+            }
+        }
+        .ToggleTheme => {
+            app.config.dark = !app.config.dark
+            app.config_dirty = true
+            apply_theme_config(mut app)
+        }
+        .FontIncrease => {
+            app.config.font_size = clamp_font(app.config.font_size + 1.0)
+            app.config_dirty = true
+        }
+        .FontDecrease => {
+            app.config.font_size = clamp_font(app.config.font_size - 1.0)
+            app.config_dirty = true
+        }
+        .FontReset => {
+            app.config.font_size = 13.0
+            app.config_dirty = true
+        }
+        .ToggleShellIntegration => {
+            app.config.shell_integration = !app.config.shell_integration
+            app.config_dirty = true
+        }
+        .ToggleCopyOnSelect => {
+            app.config.copy_on_select = !app.config.copy_on_select
+            app.config_dirty = true
+            apply_theme_config(mut app)
+        }
+        .ToggleCursorBlink => {
+            app.config.cursor_blink = !app.config.cursor_blink
+            app.config_dirty = true
+            apply_theme_config(mut app)
+        }
+        .CycleScrollback => {
+            app.config.scrollback_lines = if app.config.scrollback_lines < 5000u64 { 10000u64 }
+                else if app.config.scrollback_lines < 50000u64 { 50000u64 }
+                else { 1000u64 }
+            app.config_dirty = true
+        }
+        .Quit => {}
+    }
+}
+
+fn clamp_font(pt: f32) -> f32 {
+    if pt < 8.0 { 8.0 } else if pt > 28.0 { 28.0 } else { pt }
+}
+
+fn focus_active_dir(mut app: TerminalApp, dir: i8) {
+    if app.active_tab_index >= app.tabs.len() { return }
+    let ti = app.active_tab_index
+    let rects = app.active_rects()
+    let cur = app.tabs[ti].active_pane
+    let next = focus_direction(rects.view_of(), cur, dir)
+    if next != cur {
+        app.tabs[ti].active_pane = next
+        sync_pane_focus(mut app)
+        app.mark_title()
+    }
+}
+
+fn pop_last_scalar(s: str) -> str {
+    if s.len() == 0u64 { return "" }
+    let end = s.len() - 1u64
+    while end > 0u64 && (s.byte(end) & 0xC0u8) == 0x80u8 { end -= 1u64 }
+    s[0u64..end].clone()
+}
+
+fn palette_key(mut app: TerminalApp, key: ui.KeyIn, mods: ui.Mods) -> bool {
+    match key {
+        .Escape => { app.palette_open = false; true }
+        .Enter => {
+            let items = palette_filtered(app.palette_query)
+            if items.len() > 0u64 {
+                let idx = if app.palette_selected >= items.len() { items.len() - 1u64 } else { app.palette_selected }
+                let act = items[idx].action
+                app.palette_open = false
+                app.handle_action(act)
+            }
+            true
+        }
+        .Backspace => {
+            app.palette_query = pop_last_scalar(app.palette_query)
+            app.palette_selected = 0u64
+            true
+        }
+        .Up => {
+            if app.palette_selected > 0u64 { app.palette_selected -= 1u64 }
+            true
+        }
+        .Down => {
+            let items = palette_filtered(app.palette_query)
+            if app.palette_selected + 1u64 < items.len() { app.palette_selected += 1u64 }
+            true
+        }
+        .Space => {
+            app.palette_query.push(" ")
+            app.palette_selected = 0u64
+            true
+        }
+        .Char { ch } => {
+            if !mods.cmd && !mods.ctrl && !mods.opt && ch >= 32u32 && ch != 127u32 {
+                app.palette_query.push(std.text.from_scalar(ch))
+                app.palette_selected = 0u64
+            }
+            true
+        }
+        _ => false
+    }
+}
+
+fn settings_text_input(mut app: TerminalApp, text: str) {}
+
+fn process_palette_text(mut app: TerminalApp, text: str) {
+    if !app.palette_open { return }
+    for cp in text.chars() {
+        if cp >= 32u32 && cp != 127u32 {
+            app.palette_query.push(std.text.from_scalar(cp))
+        }
+    }
+    app.palette_selected = 0u64
+}
+
+fn handle_root_key(mut app: TerminalApp, key: ui.KeyIn, mods: ui.Mods, repeat: bool) -> bool {
+    let _ = repeat
+    if app.palette_open {
+        return palette_key(mut app, key, mods)
+    }
+    if app.settings_open {
+        if key is .Escape {
+            app.settings_open = false
+            sync_pane_focus(mut app)
+            return true
+        }
+        // Allow settings shortcut to close and configured global actions (font/theme etc).
+        if action_for(app.config, key, mods) is .Some(.OpenSettings) {
+            app.settings_open = false
+            sync_pane_focus(mut app)
+            return true
+        }
+        if action_for(app.config, key, mods) is .Some(act) {
+            app.handle_action(act)
+            return true
+        }
+        return true
+    }
+    if action_for(app.config, key, mods) is .Some(act) {
+        app.handle_action(act)
+        return true
+    }
+    false
+}
+
+impl oxide.app.App<Msg> for TerminalApp {
+    fn draw(s: TerminalApp, mut v: ui.View<Msg>) {
+        terminal_draw(s, mut v)
+    }
+
+    fn update(mut s: TerminalApp, msg: Msg, mut cmds: oxide.app.Cmds<Msg>) {
+        match msg {
+            .Noop => {}
+            .FocusRoot => {
+                cmds.focus(root_focus_id())
+                sync_pane_focus(mut s)
+            }
+            .Key { key, mods, repeat } => {
+                let consumed = handle_root_key(mut s, key, mods, repeat)
+                if !consumed {
+                    let pid = s.active_pane_id()
+                    send_key(mut s, pid, key, mods, repeat, false)
+                }
+            }
+            .KeyUp { key, mods } => {
+                if !s.palette_open && !s.settings_open {
+                    let pid = s.active_pane_id()
+                    send_key(mut s, pid, key, mods, false, true)
+                }
+            }
+            .Text { text } => {
+                if s.palette_open {
+                    process_palette_text(mut s, text)
+                } else if s.settings_open {
+                    settings_text_input(mut s, text)
+                } else {
+                    let pid = s.active_pane_id()
+                    send_pane_input(mut s, pid, .Commit { text: text.clone(), composed: false, repeat: false })
+                }
+            }
+            .Composing { text, caret } => {
+                if !s.palette_open && !s.settings_open {
+                    let pid = s.active_pane_id()
+                    send_pane_input(mut s, pid, .Preedit { text: text.clone(), cursor: caret })
+                }
+            }
+            .PointerDown { pane, x, y, button, clicks, mods } => {
+                if s.palette_open || s.settings_open { return }
+                if pane >= s.panes.len() || !s.panes[pane].alive { return }
+                set_pane_active(mut s, pane)
+                let now = s.now_ns
+                let size = s.panes[pane].pane.term.size()
+                let (col, row) = s.panes[pane].pane.metrics.hit_cell(x, y, size)
+                let vmods = mods_to_vt(s, mods)
+                let btn = match button { 1u8 => vt.MouseButton.Right, 2u8 => vt.MouseButton.Middle, _ => vt.MouseButton.Left }
+                let click = match clicks { 2u32 => ui.terminal.ClickKind.Double, 3u32 => ui.terminal.ClickKind.Triple, _ => ui.terminal.ClickKind.Single }
+                let _ = now
+                send_pane_input(mut s, pane, .PointerDown { button: btn, col, row, x_pt: x, y_pt: y, clicks: click, mods: vmods })
+            }
+            .PointerUp { pane, x, y, button, mods } => {
+                if s.palette_open || s.settings_open { return }
+                if pane >= s.panes.len() || !s.panes[pane].alive { return }
+                let size = s.panes[pane].pane.term.size()
+                let (col, row) = s.panes[pane].pane.metrics.hit_cell(x, y, size)
+                let vmods = mods_to_vt(s, mods)
+                let btn = match button { 1u8 => vt.MouseButton.Right, 2u8 => vt.MouseButton.Middle, _ => vt.MouseButton.Left }
+                send_pane_input(mut s, pane, .PointerUp { button: btn, col, row, x_pt: x, y_pt: y, mods: vmods })
+            }
+            .PointerMove { pane, x, y, mods } => {
+                if s.palette_open || s.settings_open { return }
+                if pane >= s.panes.len() || !s.panes[pane].alive { return }
+                let size = s.panes[pane].pane.term.size()
+                let (col, row) = s.panes[pane].pane.metrics.hit_cell(x, y, size)
+                let vmods = mods_to_vt(s, mods)
+                send_pane_input(mut s, pane, .PointerMove { col, row, x_pt: x, y_pt: y, mods: vmods })
+            }
+            .Wheel { pane, x, y, dy, dx, precise, mods } => {
+                if s.palette_open || s.settings_open { return }
+                if pane >= s.panes.len() || !s.panes[pane].alive { return }
+                let _ = dx
+                let _ = precise
+                let cell_h = s.panes[pane].pane.metrics.cell_h
+                let step = if std.f32.is_finite(cell_h) && cell_h >= 1.0 { cell_h } else { 18.0 }
+                s.scroll_accum += (0.0 - dy) / step
+                let delta: i64 = s.scroll_accum.to_i64()
+                s.scroll_accum -= delta.to_f32()
+                if delta == 0i64 { return }
+                let size = s.panes[pane].pane.term.size()
+                let (col, row) = s.panes[pane].pane.metrics.hit_cell(x, y, size)
+                let vmods = mods_to_vt(s, mods)
+                send_pane_input(mut s, pane, .Scroll { delta_lines: delta, mods: vmods, col, row, x_pt: x, y_pt: y })
+            }
+            .RootFocus(focused) => {
+                if focused {
+                    sync_pane_focus(mut s)
+                } else {
+                    let pid = s.active_pane_id()
+                    send_pane_input(mut s, pid, .Focus(false))
+                }
+            }
+            .TabSelect(id) => {
+                let found = find_tab_index(s, id)
+                if found is .Some(idx) { select_tab(mut s, idx) }
+            }
+            .OpenPalette => {
+                s.handle_action(.OpenPalette)
+                cmds.focus(root_focus_id())
+            }
+            .OpenSettings => {
+                s.handle_action(.OpenSettings)
+                cmds.focus(root_focus_id())
+            }
+            .CloseOverlay => {
+                s.palette_open = false
+                s.settings_open = false
+                sync_pane_focus(mut s)
+                cmds.focus(root_focus_id())
+            }
+            .Execute(act) => {
+                s.palette_open = false
+                s.handle_action(act)
+                let keep_settings = s.settings_open
+                if !keep_settings { sync_pane_focus(mut s) }
+                cmds.focus(root_focus_id())
+            }
+            .FontStep(delta) => {
+                let act = if delta >= 0i8 { Action.FontIncrease } else { Action.FontDecrease }
+                s.handle_action(act)
+                cmds.focus(root_focus_id())
+            }
+            .ScrollbackCycle => {
+                s.handle_action(.CycleScrollback)
+                cmds.focus(root_focus_id())
+            }
+            .Quit => {
+                cmds.quit()
+            }
+        }
+        s.flush_cmds(mut cmds)
+    }
+
+    fn on_event(mut s: TerminalApp, ev: oxide.app.Event, mut host: oxide.app.Host) {
+        match ev {
+            .Resize { width, height } => {
+                s.view_w = width
+                s.view_h = height
+                update_all_layout(mut s)
+            }
+            .Focus(focused) => {
+                if focused { sync_pane_focus(mut s) }
+            }
+            .Clipboard { text } => {
+                if s.palette_open {
+                    process_palette_text(mut s, text)
+                } else if !s.settings_open {
+                    let pid = s.active_pane_id()
+                    send_pane_input(mut s, pid, .Paste(text.clone()))
+                }
+            }
+            .Tick { now_ns } => {
+                s.now_ns = now_ns
+                for pid in 0..s.panes.len() {
+                    if s.panes[pid].alive {
+                        let actions: Vec<ui.terminal.PaneAction> = Vec.with_capacity<ui.terminal.PaneAction>(2u64)
+                        s.panes[pid].pane.tick(now_ns, mut actions)
+                        process_actions(mut s, pid, move actions)
+                    }
+                }
+                update_ime_cursor(mut s, mut host)
+                host.request_tick()
+            }
+            .Pause => {}
+            .Resume => {
+                update_all_layout(mut s)
+            }
+            .Shutdown => {
+                s.shutting_down = true
+            }
+        }
+        s.flush_host(mut host)
+    }
+}
+
+fn find_tab_index(app: TerminalApp, id: u64) -> Option<u64> {
+    for i in 0..app.tabs.len() {
+        if app.tabs[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+fn set_pane_active(mut app: TerminalApp, pid: u64) {
+    if app.active_tab_index >= app.tabs.len() { return }
+    let ti = app.active_tab_index
+    if app.tabs[ti].active_pane == pid { return }
+    let old = app.tabs[ti].active_pane
+    app.tabs[ti].active_pane = pid
+    send_pane_input(mut app, old, .Focus(false))
+    send_pane_input(mut app, pid, .Focus(true))
+    app.mark_title()
+}
+
+fn update_ime_cursor(mut app: TerminalApp, mut host: oxide.app.Host) {
+    if app.palette_open {
+        let x = if app.view_w > 560.0 { (app.view_w - 520.0) * 0.5 + 18.0 } else { 18.0 }
+        let rect = ui.Rect.new(x, 140.0, 180.0, 20.0)
+        if app.last_ime_rect != rect || !app.last_ime_active {
+            app.last_ime_rect = rect
+            app.last_ime_active = true
+            host.set_ime_cursor(ui.ImeCursor.at(rect, 0u32, 0u32))
+        }
+        return
+    }
+    if app.settings_open {
+        if app.last_ime_active {
+            app.last_ime_active = false
+            host.clear_ime_cursor()
+        }
+        return
+    }
+    let pid = app.active_pane_id()
+    if pid >= app.panes.len() || !app.panes[pid].alive {
+        if app.last_ime_active {
+            app.last_ime_active = false
+            host.clear_ime_cursor()
+        }
+        return
+    }
+    let rects = app.active_rects()
+    let pr = for r in rects.view_of() {
+        if r.pane == pid { break Option<PaneRect>.Some(r) }
+    } else { .None }
+    let .Some(pr) = pr else { return }
+    let cur = app.panes[pid].pane.term.cursor()
+    let m = app.panes[pid].pane.metrics
+    let pad_x = if std.f32.is_finite(m.pad_x) && m.pad_x > 0.0 { m.pad_x } else { 0.0 }
+    let pad_y = if std.f32.is_finite(m.pad_y) && m.pad_y > 0.0 { m.pad_y } else { 0.0 }
+    let cell_w = if std.f32.is_finite(m.cell_w) && m.cell_w > 0.0 { m.cell_w } else { 8.4 }
+    let cell_h = if std.f32.is_finite(m.cell_h) && m.cell_h > 0.0 { m.cell_h } else { 18.0 }
+    let rect = ui.Rect.new(pr.x + pad_x + cur.col.to_f32() * cell_w, pr.y + pad_y + cur.row.to_f32() * cell_h, cell_w, cell_h)
+    if app.last_ime_rect != rect || !app.last_ime_active {
+        app.last_ime_rect = rect
+        app.last_ime_active = true
+        host.set_ime_cursor(ui.ImeCursor.at(rect, 0u32, 0u32))
+    }
+}
+
+/// Feed raw bytes into pane state (real PTY stream or deterministic test script).
+pub fn TerminalApp.feed_bytes(mut app: TerminalApp, pane_id: u64, bytes: [u8], now_ns: u64) {
+    if pane_id >= app.panes.len() || !app.panes[pane_id].alive { return }
+    let actions: Vec<ui.terminal.PaneAction> = Vec.with_capacity<ui.terminal.PaneAction>(4u64)
+    app.panes[pane_id].pane.feed(bytes, now_ns, mut actions)
+    process_actions(mut app, pane_id, move actions)
+}
+
+/// Feed UTF-8 text into pane state (shell output script or status banner).
+pub fn TerminalApp.feed_str(mut app: TerminalApp, pane_id: u64, text: str, now_ns: u64) {
+    if pane_id >= app.panes.len() || !app.panes[pane_id].alive { return }
+    let actions: Vec<ui.terminal.PaneAction> = Vec.with_capacity<ui.terminal.PaneAction>(4u64)
+    app.panes[pane_id].pane.feed(text, now_ns, mut actions)
+    process_actions(mut app, pane_id, move actions)
+}
+
+/// Mark a pane exited and append a visible status banner to its terminal output.
+pub fn TerminalApp.mark_pane_exit(mut app: TerminalApp, pane_id: u64, status_text: str) {
+    if pane_id >= app.panes.len() { return }
+    app.panes[pane_id].running = false
+    app.panes[pane_id].exited = true
+    app.panes[pane_id].exit_text = status_text.clone()
+    let msg = std.text.concat("
+[", std.text.concat(status_text, "]
+"))
+    let now = app.now_ns
+    app.feed_str(pane_id, msg, now)
+}
+
+pub fn TerminalApp.flush_cmds(mut app: TerminalApp, mut cmds: oxide.app.Cmds<Msg>) {
+    let clip = std.mem.replace(mut app.pending_clipboard, Option<str>.None)
+    if clip is .Some(text) { cmds.copy_text(text) }
+    if app.pending_paste {
+        app.pending_paste = false
+        cmds.request_paste()
+    }
+    if app.pending_bell {
+        app.pending_bell = false
+        cmds.bell()
+    }
+    if app.title_dirty {
+        app.title_dirty = false
+        cmds.set_title(app.desired_title.clone())
+    }
+    cmds.set_appearance(if app.config.dark { .Dark } else { .Light })
+}
+
+pub fn TerminalApp.flush_host(mut app: TerminalApp, mut host: oxide.app.Host) {
+    let clip = std.mem.replace(mut app.pending_clipboard, Option<str>.None)
+    if clip is .Some(text) { host.copy_text(text) }
+    if app.pending_paste {
+        app.pending_paste = false
+        host.request_paste()
+    }
+    if app.pending_bell {
+        app.pending_bell = false
+        host.bell()
+    }
+    if app.title_dirty {
+        app.title_dirty = false
+        host.set_title(app.desired_title.clone())
+    }
+    host.set_appearance(if app.config.dark { .Dark } else { .Light })
+}
+
+// ---------------- View ----------------
+
+fn key_u64(prefix: str, n: u64) -> str {
+    let s = std.text.with_capacity(prefix.len() + 12u64)
+    s.push(prefix)
+    std.text.push_u64(mut s, n)
+    s
+}
+
+fn blend(c1: ui.terminal.Srgb, c2: ui.terminal.Srgb, t: f32) -> ui.terminal.Srgb {
+    let tt = if t < 0.0 { 0.0 } else if t > 1.0 { 1.0 } else { t }
+    let r = c1.r.to_f32() + (c2.r.to_f32() - c1.r.to_f32()) * tt
+    let g = c1.g.to_f32() + (c2.g.to_f32() - c1.g.to_f32()) * tt
+    let b = c1.b.to_f32() + (c2.b.to_f32() - c1.b.to_f32()) * tt
+    ui.terminal.Srgb { r: r.to_u8(), g: g.to_u8(), b: b.to_u8() }
+}
+
+fn to_color(c: ui.terminal.Srgb) -> ui.Color {
+    ui.Color.srgb(c.r, c.g, c.b, 1.0)
+}
+
+fn to_color_a(c: ui.terminal.Srgb, a: f32) -> ui.Color {
+    ui.Color.srgb(c.r, c.g, c.b, a)
+}
+
+fn text_ui_style(mut v: ui.View<Msg>, theme: ui.terminal.Theme, dark: bool, size: f32, bold: bool, alpha: f32) -> ui.StyleId {
+    let fg = if dark { ui.Color.srgb(theme.fg.r, theme.fg.g, theme.fg.b, alpha) }
+        else { ui.Color.srgb(theme.fg.r, theme.fg.g, theme.fg.b, alpha) }
+    v.style(ui.Style {
+        color: .Some(fg),
+        font: ui.Font { scale: 1.0, face: if bold { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, size_pt: size, explicit_face: true },
+    })
+}
+
+fn button_style(mut v: ui.View<Msg>, bg: ui.Color, fg: ui.Color, size: f32, bold: bool) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(bg),
+        color: .Some(fg),
+        radius: 6.0,
+        pad: ui.Insets.xy(8.0, 5.0),
+        font: ui.Font { scale: 1.0, face: if bold { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, size_pt: size, explicit_face: true },
+    })
+}
+
+fn draw_tabbar(s: TerminalApp, mut v: ui.View<Msg>, theme: ui.terminal.Theme, width: f32) {
+    let bar_bg_s = blend(theme.ansi[0u64], theme.bg, 0.35)
+    let bar_bg = to_color(bar_bg_s)
+    let border = to_color_a(theme.fg, 0.12)
+    let bar_st = v.style(ui.Style {
+        bg: .Some(bar_bg),
+        border_w: 1.0,
+        border: .Some(border),
+        pad: ui.Insets { left: 8.0, top: 5.0, right: 8.0, bottom: 0.0 },
+        clip_children: true,
+    })
+    let _ = width
+    v.row("term_tabbar", ui.Box {
+        style: bar_st,
+        w: .Fill,
+        h: .Fixed { pt: TABBAR_H },
+        gap: 6.0,
+        align: .Center,
+    }) { mut v =>
+        for ti in 0..s.tabs.len() {
+            let tab = s.tabs[ti]
+            let active = ti == s.active_tab_index
+            let bg_s = if active { blend(theme.bg, theme.selection_bg, 0.35) } else { blend(bar_bg_s, theme.bg, 0.25) }
+            let bg = to_color(bg_s)
+            let fg = to_color_a(theme.fg, if active { 1.0 } else { 0.62 })
+            let st = button_style(mut v, bg, fg, 12.0, active)
+            let label = key_u64("", ti + 1u64)
+            let txt = std.text.concat(std.text.concat(label, ": "), tab.title)
+            v.button_box(key_u64("tab_", tab.id), txt, .Hug, .Fixed { pt: 26.0 }, st, Msg.TabSelect(tab.id))
+        }
+        v.spacer("tab_spacer", .Fill, .Hug)
+        let ctrl_bg = to_color(blend(bar_bg_s, theme.fg, 0.10))
+        let ctrl_fg = to_color_a(theme.fg, 0.85)
+        let st1 = button_style(mut v, ctrl_bg, ctrl_fg, 12.0, false)
+        v.button_box("tab_new", "+", .Fixed { pt: 30.0 }, .Fixed { pt: 26.0 }, st1, Msg.Execute(Action.NewTab))
+        v.button_box("tab_palette", "Commands", .Hug, .Fixed { pt: 26.0 }, st1, Msg.OpenPalette)
+        v.button_box("tab_settings", "Settings", .Hug, .Fixed { pt: 26.0 }, st1, Msg.OpenSettings)
+    }
+}
+
+fn draw_node(s: TerminalApp, tab: Tab, idx: u64, w: f32, h: f32, divider: ui.StyleId, mut v: ui.View<Msg>) {
+    if idx >= tab.nodes.len() { return }
+    match tab.nodes[idx] {
+        .Leaf { pane } => {
+            if pane < s.panes.len() && s.panes[pane].alive {
+                v.stack(key_u64("pane_", pane), ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    ui.terminal.view_pane(s.panes[pane].pane, mut v)
+                }
+            } else {
+                v.rect(key_u64("dead_", pane), ui.Box { w: .Fill, h: .Fill })
+            }
+        }
+        .Split { dir, ratio, a, b } => {
+            let r = clamp_ratio(ratio)
+            match dir {
+                .Horizontal => {
+                    let avail = if w > DIVIDER { w - DIVIDER } else { 1.0 }
+                    let aw = avail * r
+                    let bw = avail - aw
+                    v.row(key_u64("split_h_", idx), ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+                        v.col(key_u64("split_ha_", idx), ui.Box { w: .Fixed { pt: aw }, h: .Fill }) { mut v =>
+                            draw_node(s, tab, a, aw, h, divider, mut v)
+                        }
+                        v.rect(key_u64("split_hdiv_", idx), ui.Box { style: divider, w: .Fixed { pt: DIVIDER }, h: .Fill })
+                        v.col(key_u64("split_hb_", idx), ui.Box { w: .Fixed { pt: bw }, h: .Fill }) { mut v =>
+                            draw_node(s, tab, b, bw, h, divider, mut v)
+                        }
+                    }
+                }
+                .Vertical => {
+                    let avail = if h > DIVIDER { h - DIVIDER } else { 1.0 }
+                    let ah = avail * r
+                    let bh = avail - ah
+                    v.col(key_u64("split_v_", idx), ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+                        v.col(key_u64("split_va_", idx), ui.Box { w: .Fill, h: .Fixed { pt: ah } }) { mut v =>
+                            draw_node(s, tab, a, w, ah, divider, mut v)
+                        }
+                        v.rect(key_u64("split_vdiv_", idx), ui.Box { style: divider, w: .Fill, h: .Fixed { pt: DIVIDER } })
+                        v.col(key_u64("split_vb_", idx), ui.Box { w: .Fill, h: .Fixed { pt: bh } }) { mut v =>
+                            draw_node(s, tab, b, w, bh, divider, mut v)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn draw_palette(s: TerminalApp, theme: ui.terminal.Theme, dark: bool, mut v: ui.View<Msg>) {
+    let backdrop = ui.Color.srgb(0u8, 0u8, 0u8, if dark { 0.50 } else { 0.28 })
+    let overlay_st = v.style(ui.Style {
+        bg: .Some(backdrop),
+        overlay: true,
+        blocks_input: false,
+        pad: ui.Insets.all(16.0),
+    })
+    let card_bg_s = blend(theme.bg, theme.fg, if dark { 0.07 } else { 0.04 })
+    let card_bg = to_color(card_bg_s)
+    let border = to_color_a(theme.fg, 0.22)
+    let card_st = v.style(ui.Style {
+        bg: .Some(card_bg),
+        border: .Some(border),
+        border_w: 1.0,
+        radius: 14.0,
+        pad: ui.Insets.all(16.0),
+        overlay: true,
+    })
+    v.col("palette_overlay", ui.Box {
+        style: overlay_st,
+        w: .Fill,
+        h: .Fill,
+        align: .Center,
+        justify: .Start,
+        gap: 0.0,
+    }) { mut v =>
+        v.col("palette_card", ui.Box {
+            style: card_st,
+            w: .Fixed { pt: 540.0 },
+            h: .Fixed { pt: 430.0 },
+            gap: 8.0,
+        }) { mut v =>
+            let title_st = text_ui_style(mut v, theme, dark, 12.0, true, 0.72)
+            v.text("palette_title", "COMMAND PALETTE", title_st)
+            let qbg = to_color(blend(card_bg_s, theme.bg, 0.65))
+            let qst = v.style(ui.Style {
+                bg: .Some(qbg),
+                border: .Some(border),
+                border_w: 1.0,
+                radius: 8.0,
+                pad: ui.Insets.xy(10.0, 8.0),
+                color: .Some(to_color(theme.fg)),
+                font: ui.Font { scale: 1.0, face: ui.FACE_MONO, size_pt: 13.0, explicit_face: true },
+            })
+            let qlabel = std.text.concat("> ", std.text.concat(s.palette_query, "\u{258F}"))
+            v.text("palette_query_box", qlabel, qst)
+            let items = palette_filtered(s.palette_query)
+            if items.len() == 0u64 {
+                let empty_st = text_ui_style(mut v, theme, dark, 12.0, false, 0.55)
+                v.text("palette_empty", "No matching commands", empty_st)
+            } else {
+                let limit = if items.len() > 10u64 { 10u64 } else { items.len() }
+                for i in 0..limit {
+                    let item = items[i]
+                    let selected = i == s.palette_selected
+                    let row_bg_s = if selected { blend(card_bg_s, theme.selection_bg, 0.7) } else { blend(card_bg_s, theme.bg, 0.35) }
+                    let row_bg = to_color(row_bg_s)
+                    let fg = to_color_a(theme.fg, if selected { 1.0 } else { 0.86 })
+                    let rst = button_style(mut v, row_bg, fg, 12.5, selected)
+                    let label = if item.hint.len() > 0u64 {
+                        std.text.concat(std.text.concat(item.title, "    "), item.hint)
+                    } else { item.title.clone() }
+                    v.button_box(key_u64("pal_item_", i), label, .Fill, .Fixed { pt: 29.0 }, rst, Msg.Execute(item.action))
+                }
+            }
+        }
+    }
+}
+
+fn draw_settings(s: TerminalApp, theme: ui.terminal.Theme, dark: bool, mut v: ui.View<Msg>) {
+    let backdrop = ui.Color.srgb(0u8, 0u8, 0u8, if dark { 0.50 } else { 0.28 })
+    let overlay_st = v.style(ui.Style {
+        bg: .Some(backdrop),
+        overlay: true,
+        blocks_input: false,
+        pad: ui.Insets.all(16.0),
+    })
+    let card_bg_s = blend(theme.bg, theme.fg, if dark { 0.07 } else { 0.04 })
+    let card_bg = to_color(card_bg_s)
+    let border = to_color_a(theme.fg, 0.22)
+    let card_st = v.style(ui.Style {
+        bg: .Some(card_bg),
+        border: .Some(border),
+        border_w: 1.0,
+        radius: 14.0,
+        pad: ui.Insets.all(18.0),
+        overlay: true,
+    })
+    v.col("settings_overlay", ui.Box {
+        style: overlay_st,
+        w: .Fill,
+        h: .Fill,
+        align: .Center,
+        justify: .Center,
+    }) { mut v =>
+        v.col("settings_card", ui.Box {
+            style: card_st,
+            w: .Fixed { pt: 520.0 },
+            h: .Fixed { pt: 410.0 },
+            gap: 9.0,
+        }) { mut v =>
+            let head = text_ui_style(mut v, theme, dark, 15.0, true, 1.0)
+            v.text("settings_title", "Settings", head)
+            let muted = text_ui_style(mut v, theme, dark, 12.0, false, 0.62)
+            v.text("settings_note", "Changes apply live. Edit ~/.config/oxide/terminal.conf to customize bindings.", muted)
+            let row_bg = to_color(blend(card_bg_s, theme.bg, 0.4))
+            let fg = to_color_a(theme.fg, 0.95)
+            let bs = button_style(mut v, row_bg, fg, 12.5, false)
+            let ap = if s.config.dark { "Dark" } else { "Light" }
+            v.button_box("set_theme", std.text.concat("Appearance: ", ap), .Fill, .Fixed { pt: 30.0 }, bs, Msg.Execute(Action.ToggleTheme))
+            let fs = std.text.with_capacity(32u64)
+            fs.push("Font size: ")
+            std.text.push_u64(mut fs, s.config.font_size.to_u64())
+            fs.push(" pt  (cmd+- / cmd+=)")
+            v.button_box("set_font", fs, .Fill, .Fixed { pt: 30.0 }, bs, Msg.Execute(Action.FontIncrease))
+            let sb = std.text.with_capacity(48u64)
+            sb.push("Scrollback: ")
+            std.text.push_u64(mut sb, s.config.scrollback_lines)
+            sb.push(" lines")
+            v.button_box("set_scrollback", sb, .Fill, .Fixed { pt: 30.0 }, bs, Msg.Execute(Action.CycleScrollback))
+            v.button_box("set_shell_integration", std.text.concat("Shell integration (OSC 133/7/9;9): ", if s.config.shell_integration { "On" } else { "Off" }), .Fill, .Fixed { pt: 30.0 }, bs, Msg.Execute(Action.ToggleShellIntegration))
+            v.button_box("set_copy_on_select", std.text.concat("Copy on select: ", if s.config.copy_on_select { "On" } else { "Off" }), .Fill, .Fixed { pt: 30.0 }, bs, Msg.Execute(Action.ToggleCopyOnSelect))
+            v.button_box("set_cursor_blink", std.text.concat("Cursor blink: ", if s.config.cursor_blink { "On" } else { "Off" }), .Fill, .Fixed { pt: 30.0 }, bs, Msg.Execute(Action.ToggleCursorBlink))
+            let lines = s.config.binds.len()
+            let bind_view = std.text.with_capacity(96u64)
+            bind_view.push("Keybindings: ")
+            std.text.push_u64(mut bind_view, 10u64 + lines)
+            bind_view.push(" actions (cmd+t tab, cmd+d split, cmd+k palette, cmd+f find)")
+            v.text("set_keys", bind_view, muted)
+            v.spacer("set_spacer", .Fill, .Fill)
+            let close_st = button_style(mut v, to_color(blend(card_bg_s, theme.selection_bg, 0.55)), to_color(theme.fg), 12.5, true)
+            v.button_box("set_close", "Close  (Esc)", .Hug, .Fixed { pt: 28.0 }, close_st, Msg.CloseOverlay)
+        }
+    }
+}
+
+fn pane_input_msg(pane_id: u64, ev: ui.InputEvent) -> ui.Reply<Msg> {
+    match ev.kind {
+        .Key { key, repeat } => .Send(Msg.Key { key, mods: ev.mods, repeat }),
+        .KeyUp { key } => .Send(Msg.KeyUp { key, mods: ev.mods }),
+        .Text { text } => .Send(Msg.Text { text: text.clone() }),
+        .Composing { text, caret } => .Send(Msg.Composing { text: text.clone(), caret }),
+        .Down { button, clicks } => {
+            .Send(Msg.PointerDown { pane: pane_id, x: ev.x, y: ev.y, button: button_u8(button), clicks, mods: ev.mods })
+        }
+        .Up { button } => {
+            .Send(Msg.PointerUp { pane: pane_id, x: ev.x, y: ev.y, button: button_u8(button), mods: ev.mods })
+        }
+        .Move => .Send(Msg.PointerMove { pane: pane_id, x: ev.x, y: ev.y, mods: ev.mods }),
+        .Wheel { dx, dy, precise } => {
+            .Send(Msg.Wheel { pane: pane_id, x: ev.x, y: ev.y, dy, dx, precise, mods: ev.mods })
+        }
+        .Focus => .Send(Msg.RootFocus(true)),
+        .Blur | .Cancel => .Send(Msg.RootFocus(false)),
+        .Leave => .Pass,
+        _ => .Pass,
+    }
+}
+
+fn button_u8(b: ui.Button) -> u8 {
+    match b {
+        .Left => 0u8
+        .Right => 1u8
+        .Middle => 2u8
+    }
+}
+
+fn terminal_draw(s: TerminalApp, mut v: ui.View<Msg>) {
+    let vp = v.vp()
+    let dark = s.config.dark
+    let theme = ui.terminal.Theme.for_kind(theme_kind(dark))
+    let bg = ui.Color.srgb(theme.bg.r, theme.bg.g, theme.bg.b, 1.0)
+    let root_st = v.style(ui.Style { bg: .Some(bg), clip_children: true })
+    let divider_col = ui.Color.srgb(theme.fg.r, theme.fg.g, theme.fg.b, if dark { 0.14 } else { 0.18 })
+    let divider_st = v.style(ui.Style { bg: .Some(divider_col) })
+    v.stack("term_app", ui.Box { style: root_st, w: .Fill, h: .Fill }) { mut v =>
+        v.col("term_content", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+            if s.inset_top > 0.0 {
+                v.spacer("inset_top", .Fill, .Fixed { pt: s.inset_top })
+            }
+            draw_tabbar(s, mut v, theme, vp.w - s.inset_left - s.inset_right)
+            if s.active_tab_index < s.tabs.len() {
+                let tab = s.tabs[s.active_tab_index]
+                let body_h = if vp.h > TABBAR_H + s.inset_top + s.inset_bottom { vp.h - TABBAR_H - s.inset_top - s.inset_bottom } else { 1.0 }
+                let body_w = if vp.w > s.inset_left + s.inset_right { vp.w - s.inset_left - s.inset_right } else { 1.0 }
+                v.row("term_body_row", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+                    if s.inset_left > 0.0 { v.spacer("inset_left", .Fixed { pt: s.inset_left }, .Fill) }
+                    v.stack("term_body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                        draw_node(s, tab, tab.root, body_w, body_h, divider_st, mut v)
+                    }
+                    if s.inset_right > 0.0 { v.spacer("inset_right", .Fixed { pt: s.inset_right }, .Fill) }
+                }
+            }
+            if s.inset_bottom > 0.0 {
+                v.spacer("inset_bottom", .Fill, .Fixed { pt: s.inset_bottom })
+            }
+        }
+        if s.palette_open { draw_palette(s, theme, dark, mut v) }
+        if s.settings_open { draw_settings(s, theme, dark, mut v) }
+    }
+    // Attach raw input to the root stack after it closes.
+    let overlay_open = s.palette_open || s.settings_open
+    let rects_active = s.active_rects()
+    let active_pid = s.active_pane_id()
+    let bar_h = TABBAR_H + s.inset_top
+    v.on_input(|move ev| {
+        if overlay_open {
+            match ev.kind {
+                .Key { .. } | .KeyUp { .. } | .Text { .. } | .Composing { .. } => .Send(match move ev.kind {
+                    .Key { key, repeat } => Msg.Key { key, mods: ev.mods, repeat },
+                    .KeyUp { key } => Msg.KeyUp { key, mods: ev.mods },
+                    .Text { text } => Msg.Text { text: text.clone() },
+                    .Composing { text, caret } => Msg.Composing { text: text.clone(), caret },
+                    _ => Msg.Noop,
+                }),
+                .Focus => .Send(Msg.RootFocus(true)),
+                .Blur | .Cancel => .Send(Msg.RootFocus(false)),
+                _ => .Pass,
+            }
+        } else {
+            if ev.y < bar_h && (ev.kind is .Down { .. } || ev.kind is .Up { .. } || ev.kind is .Move || ev.kind is .Wheel { .. }) {
+                return .Pass
+            }
+            match ev.kind {
+                .Down { .. } | .Up { .. } | .Move | .Wheel { .. } => {
+                    let hit = hit_pane(rects_active.view_of(), ev.x, ev.y)
+                    let .Some(pr) = hit else {
+                        // Captured drags continue on the active pane even outside its bounds.
+                        match ev.kind {
+                            .Move => {
+                                let .Some(pr2) = for r in rects_active.view_of() {
+                                    if r.pane == active_pid { break Option<PaneRect>.Some(r) }
+                                } else { .None } else { return .Pass }
+                                let lx = ev.x - pr2.x
+                                let ly = ev.y - pr2.y
+                                let e2 = ui.InputEvent { x: lx, y: ly, ..ev }
+                                return pane_input_msg(active_pid, e2)
+                            }
+                            _ => return .Pass,
+                        }
+                    }
+                    let lx = ev.x - pr.x
+                    let ly = ev.y - pr.y
+                    let e2 = ui.InputEvent { x: lx, y: ly, ..ev }
+                    pane_input_msg(pr.pane, e2)
+                }
+                _ => pane_input_msg(active_pid, ev),
+            }
+        }
+    })
+}

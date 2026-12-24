@@ -1,0 +1,48 @@
+/// Android host package: thin Kotlin Activity/View layer bridged by JNI/C to the Blood terminal
+/// runtime. The C23 host and headers are vendored from Blood v0.0.20 per pkg/ui/android docs.
+Package {
+    name: "terminal.android"
+    version: "0.1.0"
+    entry: "terminal.android.main"
+    deps: [
+        Dep { name: "terminal", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "oxide.app" }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "ui.android", source: .Blood, allow_ffi: true }
+        Dep { name: "vt", source: .Blood, caps: [.Env] }
+        Dep { name: "pty", source: .Blood, allow_ffi: true }
+    ]
+    ffi: .Some { value: Ffi {
+        symbols: [
+            "blood_android_open",
+            "blood_android_close",
+            "blood_android_event",
+            "blood_android_snapshot",
+            "blood_android_entry_on_create",
+            "ANativeActivity_onCreate",
+            "Java_com_rileycalhoun_oxide_terminal_MainActivity_nativeInsets",
+            "Java_com_rileycalhoun_oxide_terminal_MainActivity_nativeImeCommit",
+            "Java_com_rileycalhoun_oxide_terminal_MainActivity_nativeImePreedit",
+            "Java_com_rileycalhoun_oxide_terminal_MainActivity_nativeA11yAnnounce",
+            "oxide_jni_*",
+            "oxide_android_*",
+        ]
+        common: Link {
+            c_sources: [
+                "android/host/native_activity.c",
+                "android/host/vulkan_android.c",
+                "android/host/vulkan_text_android.c",
+                "android/host/text_android.c",
+                "android/host/text_atlas_android.c",
+                "android/host/bootstrap_android.c",
+                "android/host/entry_shim.c",
+                "android/host/oxide_jni_bridge.c",
+                "android/host/pty.c",
+            ]
+            include_dirs: ["android", "."]
+            c_flags: ["-std=c23", "-DANativeActivity_onCreate=blood_android_host_on_create"]
+            libs: ["android", "log", "m", "dl"]
+        }
+    } }
+}

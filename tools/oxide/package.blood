@@ -1,0 +1,7 @@
+/// Blood-native Oxide build/test/package CLI.
+Package {
+    name: "oxide.tool"
+    version: "0.1.0"
+    entry: "oxide.tool.main"
+    ffi: Ffi { symbols: [] }
+}

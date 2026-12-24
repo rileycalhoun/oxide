@@ -1,0 +1,11 @@
+/// Oxide deterministic headless app test harness over Blood `ui.Scene`/`ui.FakeShell`.
+Package {
+    name: "oxide.test"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "oxide.app" }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+}

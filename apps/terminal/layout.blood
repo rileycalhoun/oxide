@@ -1,0 +1,287 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Pure tab and binary split-pane layout for the Oxide terminal: stable pane/tab ids, split
+/// creation, dead-pane pruning, presented rects, hit testing, and directional focus.
+namespace terminal
+
+pub const TABBAR_H: f32 = 36.0
+pub const DIVIDER: f32 = 4.0
+
+@derive(Copy, Eq, Show)
+pub enum SplitDir {
+    Horizontal
+    Vertical
+}
+
+@derive(Copy, Eq, Show)
+pub enum LayoutNode {
+    Leaf { pane: u64 }
+    Split { dir: SplitDir, ratio: f32, a: u64, b: u64 }
+}
+
+pub struct Tab {
+    pub id: u64
+    pub root: u64
+    pub nodes: Vec<LayoutNode>
+    pub active_pane: u64
+    pub title: str
+}
+
+@derive(Copy, Eq, Show)
+pub struct PaneRect {
+    pub pane: u64
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+}
+
+pub fn clamp_ratio(r: f32) -> f32 {
+    if !std.f32.is_finite(r) { 0.5 }
+    else if r < 0.12 { 0.12 }
+    else if r > 0.88 { 0.88 }
+    else { r }
+}
+
+pub fn Tab.new(id: u64, pane: u64, title: str) -> Tab {
+    let nodes: Vec<LayoutNode> = Vec.with_capacity<LayoutNode>(4u64)
+    nodes.push(LayoutNode.Leaf { pane })
+    Tab { id, root: 0u64, nodes, active_pane: pane, title: title.clone() }
+}
+
+/// Find the first leaf carrying `pane`.
+pub fn Tab.find_leaf(tab: Tab, pane: u64) -> Option<u64> {
+    let n = tab.nodes.len()
+    let i: u64 = 0u64
+    while i < n {
+        if tab.nodes[i] is .Leaf { pane: p } {
+            if p == pane { return .Some(i) }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+pub fn Tab.pane_count(tab: Tab) -> u64 {
+    let count: u64 = 0u64
+    for node in tab.nodes {
+        if node is .Leaf { .. } { count += 1u64 }
+    }
+    count
+}
+
+/// Split the active pane in two, putting the new pane second (right or below).
+pub fn Tab.split(mut tab: Tab, new_pane: u64, dir: SplitDir) -> bool {
+    let .Some(idx) = tab.find_leaf(tab.active_pane) else { return false }
+    let old_id: u64 = tab.active_pane
+    let old_leaf = tab.nodes.len()
+    tab.nodes.push(.Leaf { pane: old_id })
+    let new_leaf = tab.nodes.len()
+    tab.nodes.push(.Leaf { pane: new_pane })
+    tab.nodes[idx] = .Split { dir, ratio: 0.5, a: old_leaf, b: new_leaf }
+    tab.active_pane = new_pane
+    true
+}
+
+fn pruned_copy(
+    src: [LayoutNode],
+    idx: u64,
+    dead: u64,
+    mut dst: Vec<LayoutNode>,
+) -> Option<u64> {
+    if idx >= src.len() { return .None }
+    match src[idx] {
+        .Leaf { pane } => {
+            if pane == dead { return .None }
+            let ni = dst.len()
+            dst.push(.Leaf { pane })
+            .Some(ni)
+        }
+        .Split { dir, ratio, a, b } => {
+            let na = pruned_copy(src, a, dead, mut dst)
+            let nb = pruned_copy(src, b, dead, mut dst)
+            match (na, nb) {
+                (.Some(x), .Some(y)) => {
+                    let ni = dst.len()
+                    dst.push(.Split { dir, ratio, a: x, b: y })
+                    .Some(ni)
+                }
+                (.Some(x), .None) => .Some(x)
+                (.None, .Some(y)) => .Some(y)
+                (.None, .None) => .None
+            }
+        }
+    }
+}
+
+/// Remove `dead`'s leaf and collapse its parent split; returns false if it was the last pane.
+pub fn Tab.remove_pane(mut tab: Tab, dead: u64) -> bool {
+    let new_nodes: Vec<LayoutNode> = Vec.with_capacity<LayoutNode>(tab.nodes.len())
+    let old_nodes = std.mem.replace(mut tab.nodes, new_nodes)
+    let root_opt = pruned_copy(old_nodes.view_of(), tab.root, dead, mut tab.nodes)
+    match root_opt {
+        .Some(new_root) => {
+            tab.root = new_root
+            tab.active_pane = first_leaf(tab.nodes.view_of(), new_root, dead)
+            true
+        }
+        .None => {
+            tab.nodes = old_nodes
+            false
+        }
+    }
+}
+
+pub fn first_leaf(nodes: [LayoutNode], idx: u64, skip: u64) -> u64 {
+    if idx >= nodes.len() { return 0u64 }
+    match nodes[idx] {
+        .Leaf { pane } => pane
+        .Split { a, b, .. } => {
+            let l = first_leaf(nodes, a, skip)
+            if l != skip { l } else { first_leaf(nodes, b, skip) }
+        }
+    }
+}
+
+pub fn Tab.next_pane(tab: Tab, dir: i64) -> u64 {
+    if tab.pane_count() <= 1u64 { return tab.active_pane }
+    let first = first_leaf(tab.nodes.view_of(), tab.root, tab.active_pane)
+    let last = last_live(tab.nodes.view_of(), tab.root, tab.active_pane)
+    if dir >= 0i64 {
+        // Pane order follows node allocation order (leaves), which matches visual split order.
+        let found = false
+        let next = first
+        for node in tab.nodes {
+            if node is .Leaf { pane } {
+                if found && pane != tab.active_pane { return pane }
+                if pane == tab.active_pane { found = true }
+            }
+        }
+        last
+    } else {
+        let prev = last
+        for node in tab.nodes {
+            if node is .Leaf { pane } {
+                if pane == tab.active_pane { return prev }
+                prev = pane
+            }
+        }
+        first
+    }
+}
+
+fn last_live(nodes: [LayoutNode], idx: u64, skip: u64) -> u64 {
+    if idx >= nodes.len() { return skip }
+    match nodes[idx] {
+        .Leaf { pane } => pane
+        .Split { a, b, .. } => {
+            let r = last_live(nodes, b, skip)
+            if r != skip { r } else { last_live(nodes, a, skip) }
+        }
+    }
+}
+
+priv fn layout_node(
+    nodes: [LayoutNode],
+    idx: u64,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    mut out: Vec<PaneRect>,
+) {
+    if idx >= nodes.len() { return }
+    match nodes[idx] {
+        .Leaf { pane } => {
+            out.push(PaneRect { pane, x, y, w, h })
+        }
+        .Split { dir, ratio, a, b } => {
+            let r = clamp_ratio(ratio)
+            match dir {
+                .Horizontal => {
+                    let avail = if w > DIVIDER { w - DIVIDER } else { 0.0 }
+                    let aw = avail * r
+                    let bw = avail - aw
+                    layout_node(nodes, a, x, y, aw, h, mut out)
+                    layout_node(nodes, b, x + aw + DIVIDER, y, bw, h, mut out)
+                }
+                .Vertical => {
+                    let avail = if h > DIVIDER { h - DIVIDER } else { 0.0 }
+                    let ah = avail * r
+                    let bh = avail - ah
+                    layout_node(nodes, a, x, y, w, ah, mut out)
+                    layout_node(nodes, b, x, y + ah + DIVIDER, w, bh, mut out)
+                }
+            }
+        }
+    }
+}
+
+/// Compute presented logical-point rects for every pane of `tab` below the tab bar.
+pub fn layout_tab(tab: Tab, view_w: f32, view_h: f32) -> Vec<PaneRect> {
+    let out: Vec<PaneRect> = Vec.with_capacity<PaneRect>(tab.nodes.len())
+    let body_h = if view_h > TABBAR_H { view_h - TABBAR_H } else { 1.0 }
+    layout_node(tab.nodes.view_of(), tab.root, 0.0, TABBAR_H, view_w, body_h, mut out)
+    out
+}
+
+pub fn hit_pane(rects: [PaneRect], x: f32, y: f32) -> Option<PaneRect> {
+    for r in rects {
+        if x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h {
+            return .Some(r)
+        }
+    }
+    .None
+}
+
+/// Focus nearest pane in direction `dir` (0 left, 1 right, 2 up, 3 down) by rect center.
+pub fn focus_direction(rects: [PaneRect], active: u64, dir: i8) -> u64 {
+    let .Some(cur) = find_rect(rects, active) else { return active }
+    let cx = cur.x + cur.w * 0.5
+    let cy = cur.y + cur.h * 0.5
+    let best: u64 = active
+    let best_score: f32 = 1000000000.0
+    for cand in rects {
+        if cand.pane == active { continue }
+        let x = cand.x + cand.w * 0.5
+        let y = cand.y + cand.h * 0.5
+        let dx = x - cx
+        let dy = y - cy
+        let ok: bool = match dir {
+            0i8 => dx < -0.5
+            1i8 => dx > 0.5
+            2i8 => dy < -0.5
+            _ => dy > 0.5
+        }
+        if ok {
+            let primary = match dir { 0i8 => -dx, 1i8 => dx, 2i8 => -dy, _ => dy }
+            let perp = match dir { 0i8 => abs_f(dy), 1i8 => abs_f(dy), _ => abs_f(dx) }
+            let score = primary + perp * 2.0
+            if score < best_score {
+                best = cand.pane
+                best_score = score
+            }
+        }
+    }
+    best
+}
+
+fn find_rect(rects: [PaneRect], pane: u64) -> Option<PaneRect> {
+    for r in rects {
+        if r.pane == pane { return .Some(r) }
+    }
+    .None
+}
+
+fn abs_f(v: f32) -> f32 { if v < 0.0 { 0.0 - v } else { v } }
+
+/// Placeholder split ratio adjustment for divider drags (clamped 0.12..0.88).
+pub fn Tab.set_split_ratio(mut tab: Tab, split_idx: u64, ratio: f32) -> bool {
+    if split_idx >= tab.nodes.len() { return false }
+    if tab.nodes[split_idx] is .Split { dir, a, b, .. } {
+        let clamped = clamp_ratio(ratio)
+        tab.nodes[split_idx] = .Split { dir, ratio: clamped, a, b }
+        return true
+    }
+    false
+}

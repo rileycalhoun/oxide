@@ -3,197 +3,176 @@
 **A cross-platform app framework for [Blood](https://github.com/anomalyco/blood) — built on Blood's native UI.**
 
 > **Status:** private pre-alpha. Nothing is published or API-stable yet.
-> Oxide is licensed under the Apache License 2.0 (see [LICENSE](LICENSE) and [NOTICE](NOTICE)); public release and contribution terms are TBD.
-> Public documentation is being built now under [`docs/`](docs/) for GitHub Pages.
+> Oxide is licensed under the Apache License 2.0 (see [LICENSE](LICENSE) and [NOTICE](NOTICE)).
+> Public documentation lives under [docs/](docs/) and is wired for GitHub Pages.
 
-Oxide is the application layer above Blood's existing `pkg/ui` framework. Blood's `ui` packages provide the native retained UI engine — layout, text, GPU rendering, focus, motion, accessibility, and platform surfaces. Oxide adds the pieces a real product needs on top of that:
-
-- an app runtime with state, commands, lifecycle, and sessions;
-- navigation, routing, windows/pages, dialogs, and Back/deep-link policy;
-- a cross-platform design system and component kit;
-- capability-based platform services that are replaceable in tests;
-- a deterministic headless test harness and developer tooling;
-- packaging and project workflows for every supported platform.
-
-Oxide is a **fresh Blood-native codebase**. It is not a port of, or compatible with, the archived Rune-based Oxide.
+Oxide is the application layer above Blood's existing pkg/ui framework. Blood provides the native
+retained UI engine — layout, text, GPU rendering, focus, motion, accessibility, virtual terminal
+emulation (pkg/vt), terminal pane rendering (pkg/ui/terminal), and PTY services (pkg/pty). Oxide adds
+what an application needs above that: an app runtime, deterministic headless testing, a terminal
+application proving the path end to end, the Android Kotlin host layer, and Blood-native build and
+packaging tooling.
 
 ## Principles
 
-1. **Blood-first.** Framework, examples, tooling, and all shared logic are written in Blood. Kotlin is used only for the thin Android platform host (Activity/View lifecycle, surfaces, input/IME, accessibility, clipboard, intents, pickers) because Kotlin/Java are Android's official languages and Kotlin is Google's recommended language for Android apps. Two other narrow exceptions: minimal platform config/host glue required by Blood's native hosts, and isolated reviewed Rust FFI bindings for audited cryptography/TLS when production crypto is required (Blood's own crypto/TLS is unaudited). No Kotlin/Rust app or framework logic.
-2. **Built on `pkg/ui`, not a fork.** Oxide does not replace Blood's renderer, text shaper, layout engine, or event loop. It builds on public `ui` packages and proposes missing hooks upstream in Blood rather than forking private internals.
-3. **Cross-platform from day one.** Android, iOS, macOS, Windows, Linux, and Web (WebAssembly) are all first-class targets. Shared app code stays platform-agnostic; hosts provide safe areas, insets, IME, Back, lifecycle, and other native behavior. Hosts land incrementally, with Android as the active proving ground.
-4. **Effects over globals.** Platform access uses Blood's `needs` / `fails` / services / layers / `provide` model. Files, network, clock, clipboard, sharing, notifications, credentials, and pickers are declared capabilities that tests can replace with deterministic implementations.
-5. **Testable and agent-friendly by default.** Every app can run headless with deterministic time, input, rendering, element-tree dumps, and snapshot assertions.
-6. **No garbage collector, no hidden framework runtime.** Oxide follows Blood's ownership, value semantics, and structured concurrency rather than introducing its own hidden runtime or reference-counting layer.
-7. **Pre-1.0 is allowed to change.** Oxide and Blood are both early; breaking changes are expected until both have stable public contracts.
+1. **Blood-first.** Framework, examples, terminal app, tests, and CLI tooling are Blood. Kotlin is
+   used only for the thin Android platform host; minimal C/JNI host glue and vendored Blood Android
+   host files live under hosts/android/. Isolated reviewed Rust bindings are allowed only for
+   production cryptography/TLS; none are present in this slice.
+2. **Built on pkg/ui, not a fork.** Oxide does not replace Blood's renderer, text shaper, layout
+   engine, virtual terminal, terminal stack, or event loop. Terminal rendering and behavior come
+   from pkg/vt, pkg/ui/terminal, and pkg/pty.
+3. **Cross-platform by construction.** Shared app code stays platform-agnostic; hosts supply
+   surfaces, insets, IME, Back, lifecycle, and input details.
+4. **Effects over globals.** Platform access goes through Blood needs/fails/services/layers/provide.
+   Clipboard, host title, IME cursor, and lifecycle effects are explicit in oxide.app and
+   replaceable in tests.
+5. **Testable and deterministic by default.** oxide.test steps frames through ui.Scene and any
+   ui.engine.Backend with scripted input, element/rect lookup, and snapshot assertions.
 
-## Architecture
+## What exists now (terminal slice 1)
 
-```text
-                    your Blood application
-                state · messages · view · effects
-                              │
-          ┌───────────────────┼───────────────────┐
-          ▼                   ▼                   ▼
-     oxide.kit          oxide.nav           oxide.theme
-   components/widgets   routes/pages/       tokens/type/
-                        dialogs/back        color/motion
-          │                   │                   │
-          └───────────────────┼───────────────────┘
-                              ▼
-                         oxide.app
-        runtime · lifecycle · sessions · services · commands
-                              │
-                              ▼
-           Blood pkg/ui  (ui · ui.app · ui.android · ui.ios
-                         · ui.web · platform hosts)
-                              │
-                              ▼
-        native OS surface + GPU  /  WebAssembly browser host
-```
-
-Oxide owns app-level concerns. Blood owns rendering, layout, text, input routing, animation primitives, and native surfaces.
-
-Where a public Blood API is missing — for example a first-class editor-budget helper on `ui.android` or a platform-specific FFI link section — the fix belongs in Blood and should be proposed upstream rather than patched privately in Oxide.
-
-## Planned layers
-
-Package names are provisional until the workspace is created.
-
-| Layer | Responsibility |
-| --- | --- |
-| `oxide` | Small facade re-exporting the supported public API |
-| `oxide.app` | App entry, state/runtime, lifecycle, sessions, commands/effects, window and environment contracts |
-| `oxide.nav` | Routes, stacks, tabs, sheets, dialogs, deep links, and Back handling policy |
-| `oxide.theme` | Design tokens, light/dark themes, typography, spacing, color, elevation, and motion tokens |
-| `oxide.kit` | Buttons, fields, lists, navigation, overlays, feedback, and other reusable components |
-| `oxide.platform` | Capability contracts and adapters for platform services |
-| `oxide.test` | Deterministic headless app harness, fake services, frame stepping, snapshot and tree assertions |
-| `tools/oxide` | Blood-written CLI for project creation, dev loop, testing, inspection, and packaging |
-
-## Target matrix
-
-All targets are designed in from the start; support lands behind the same app-facing API.
-
-| Target | Host foundation | Status |
+| Package | Path | Role |
 | --- | --- | --- |
-| Android (arm64 first) | Blood UI runtime + Kotlin Activity/View host + JNI bridge | Active proving ground |
-| iOS | Blood `ui.ios` + UIKit surface | Planned |
-| macOS | Blood `ui` AppKit/Metal host | Planned |
-| Windows | Blood `ui` Win32/D3D12 host | Planned |
-| Linux | Blood `ui` Wayland/X11 host | Planned |
-| Web (WebAssembly) | Blood `ui.web` WebGPU host | Planned |
+| oxide | pkg/oxide | Small facade re-exporting the supported single-window runtime entry |
+| oxide.app | pkg/oxide.app | Runtime: App trait (draw/update/on_event), Cmds/effects, Host contract, Launch, native run loop over ui.Window/ui.Scene |
+| oxide.test | pkg/oxide.test | Deterministic harness: frame stepping, scripted key/text/IME/pointer/wheel/resize/tick, element rect lookup, layout snapshots, recording backend |
+| terminal | apps/terminal | Modern terminal app built on ui.terminal.PaneState, tabs, recursive split panes, palette, settings, configurable keybindings, shell integration, selection/copy/paste, search, IME |
+| terminal.android | hosts/android | Android NativeActivity entry, vendored Blood Android C host, Kotlin Activity/View host, narrow JNI bridge |
+| oxide.tool | tools/oxide | Blood-written CLI: test, build-android, build-mac, run-linux |
 
-Cross-platform requirements are treated as API constraints from day one:
+Workspace manifests pin Blood through package.lock (Blood v0.0.20 release packages; compiler
+checked with blood 0.0.20). All new source files carry Apache-2.0 SPDX headers.
 
-- safe areas, cutouts, system bars, and IME/keyboard insets;
-- touch, mouse, keyboard, focus, and virtual navigation (D-pad/TV remote);
-- Back/escape policy, deep links, and state restoration/snapshots;
-- adaptive layout for phones, tablets, foldables, and desktop windows;
-- platform services with deterministic test replacements.
+## Terminal app
 
-## Platform services
+The app in apps/terminal uses Blood's terminal stack directly (no duplicated terminal core):
 
-Oxide will model platform capabilities as explicit Blood service contracts, including:
+- truecolor, 256/16-color, wide CJK, combining and emoji grapheme handling, scrollback, resize,
+  synchronized output, DEC line sizes, Kitty graphics media sync, custom glyphs;
+- local PTY shell via ui.terminal.LocalSession, password-prompt input suppression, mouse-aware
+  keyboard encoding, soft keyboard/IME preedit/commit, bracketed paste;
+- tabs and recursive horizontal/vertical split panes with directional focus, active pane highlight,
+  focus/PTY bytes, close pane/tab, resize propagation;
+- drag selection, copy/paste through host clipboard effects, find bar with search and navigation;
+- shell integration staging for zsh/bash/fish (OSC 133 marks, OSC 7 and OSC 9;9 cwd, 1337 Copy),
+  prompt-jump keybindings/actions;
+- command palette, settings overlay, configurable keybindings and basic settings loaded from
+  OXIDE_CONFIG or ~/.config/oxide/terminal.conf;
+- polished dark/light theme, cursor, tab bar, palette and settings visual treatment using Blood's
+  cell renderer and theme tokens.
 
-- file system and document pickers;
-- network and URL opening;
-- clipboard (plain text, rich content, and images where the host supports it);
-- sharing, notifications, badges, and haptics;
-- secure credentials and preferences;
-- lifecycle, background/foreground, and state snapshots;
-- display metrics, insets, theme, locale, and accessibility settings;
-- production cryptography/TLS via isolated, audited bindings or platform TLS (never Blood's unaudited crypto/TLS).
+Known gaps and upstream Blood blockers are recorded in [docs/terminal.md](docs/terminal.md).
+Most notable: standard OSC 52 is not parsed by pinned Blood v0.0.20 (pass-through; dev Blood HEAD
+has not yet wired it), and DEC Sixel decoding into the Kitty store exists on Blood dev HEAD but is
+not in the v0.0.20 release packages; Sixel bytes are tolerated safely and the pinned gap is tested.
 
-Apps declare what they need; tests inject in-memory or deterministic providers.
+## Testing
 
-## Developer workflow
+~~~sh
+blood check
+blood test apps/terminal
+~~~
 
-The intended loop is Blood-native and headless-friendly:
+The oxide.test suite covers headless frame snapshots, truecolor/wide/emoji rendering, keyboard and
+IME input, PTY byte effects, resize, selection/copy/paste, find/search, tabs/splits/focus/close,
+shell integration marks/cwd/clipboard, palette/settings/keybindings, Kitty graphics protocol, and a
+ui.FakeShell runtime run without ui.WindowHost. Deterministic tests run on the host (Linux here) and
+the same pure runtime is exported by the Android cdylib.
 
-```sh
-oxide new myapp          # scaffold a Blood app
-oxide dev                # run with a fast edit/check loop
-oxide test               # deterministic headless tests
-oxide snap out.png       # render a frame without a device/display
-oxide build --target android-arm64
-```
+## Building and packaging
 
-These commands are a design target, not an existing CLI yet. The CLI itself will be written in Blood and will sit on top of Blood's existing toolchain.
+Blood CLI tool (built in Blood):
 
-## Proposed repository layout
+~~~sh
+BLOOD_CC=clang blood build --dev oxide.tool.main -o build/oxide
+./build/oxide test
+./build/oxide build-android
+./build/oxide build-mac          # requires macOS
+~~~
 
-```text
+See [docs/building.md](docs/building.md) for exact Android SDK/NDK/JDK/Kotlin environment
+variables and artifact paths. The Android APK was built locally at
+build/android/oxide-terminal-debug.apk (arm64-v8a, API 28+, Kotlin host + Blood cdylib, signed
+with a debug keystore). macOS packaging emits build/mac/Oxide Terminal.app when run on macOS.
+
+## Repository layout
+
+~~~text
 oxide/
-├── README.md
-├── AGENTS.md                    # contributor/agent working rules
-├── LICENSE
-├── NOTICE
-├── .opencode/                   # repo-local Blood + graphify skills/plugins
-├── graphify-out/                # maintained knowledge graph (tracked graph + report)
+├── workspace.blood              # members + workspace grants
+├── package.lock                 # pinned Blood dependency revision
+├── pkg/oxide/                   # facade
+├── pkg/oxide.app/               # app runtime, commands/effects, host contract
+├── pkg/oxide.test/              # deterministic headless harness
+├── apps/terminal/               # terminal app + tests
+├── hosts/android/               # Kotlin host, JNI/C bridge, vendored Blood Android host, manifest
+├── tools/oxide/                 # Blood build/test/package CLI
 ├── docs/                        # GitHub Pages source
-│   ├── _config.yml
-│   ├── index.md
-│   ├── architecture.md
-│   ├── roadmap.md
-│   └── security.md
-├── pkg/
-│   ├── oxide/                   # facade
-│   ├── oxide.app/
-│   ├── oxide.nav/
-│   ├── oxide.theme/
-│   ├── oxide.kit/
-│   ├── oxide.platform/
-│   └── oxide.test/
-├── hosts/
-│   └── android/                 # Kotlin Android host (platform layer only)
-├── examples/
-│   └── hello/
-├── apps/
-│   └── gallery/                 # component + platform showcase
-└── tools/
-    └── oxide/                   # CLI written in Blood
-```
+├── graphify-out/                # maintained knowledge graph
+├── LICENSE
+└── NOTICE
+~~~
 
-This layout is a starting map, not a frozen contract.
+oxide.kit, oxide.theme, oxide.nav, oxide.platform, remote/SSH transport, and Windows/Linux/iOS/Web
+hosts are intentionally out of scope for slice 1.
 
 ## Roadmap
 
 | Phase | Scope | State |
 | --- | --- | --- |
-| 0 — Foundations | Workspace/package layout, Blood revision pinning strategy, docs, facade, headless test skeleton | In progress |
-| 1 — App core | `oxide.app` runtime/lifecycle, commands/effects, navigation, theme tokens, first components | Planned |
-| 2 — Platform hosts | Harden Android (insets/IME/Back/lifecycle/snapshot/APK), validate desktop/web/iOS paths | Planned |
-| 3 — Services & kit | Platform service contracts/adapters, component breadth, accessibility, adaptive layouts | Planned |
-| 4 — Dev tools | `oxide` CLI, headless snapshots/tree dumps, packaging, examples/gallery | Planned |
-| 5 — Public release | Stabilize public contracts, docs, license, CI, release process | Planned |
+| 0 — Foundations | Workspace/package layout, pinned Blood revision, docs, facade, headless test skeleton | Done for terminal slice 1 |
+| 1 — Terminal slice | oxide.app runtime, oxide.test harness, terminal app on Blood terminal stack, Kotlin Android host, Blood packaging CLI | Implemented; Android/macOS device verification remains |
+| 2 — Broader hosts | iOS, Windows, Linux, Web/WASM hosts; Android device/emulator CI; macOS signed release | Planned |
+| 3 — Services & kit | oxide.kit/theme/nav/platform contracts, component breadth | Planned |
+| 4 — Dev tools | oxide new/dev/snap CLI, editor integration, packaging automation | Planned |
+| 5 — Public release | Stable contracts, release process, license/NOTICE review | Planned |
 
-## Non-goals
+## Upstream Blood changes and gaps
 
-- Replacing Blood's renderer, text engine, layout engine, or native host implementation.
-- Adding a second language or a JavaScript/WebView app runtime.
-- Shipping general Rust/Kotlin/Swift/JS application or framework code in this repository. Only the Kotlin Android host layer and isolated audited crypto/TLS Rust binding exceptions above are permitted.
-- Compatibility with the archived Rune-based Oxide.
-- Supporting arbitrary OS/compiler versions outside Blood's own supported targets.
+No changes were made inside the Blood checkout for this slice. package.lock pins Blood v0.0.20
+release packages (commit aca318dd3399d2e5fd63f1c4ac201eb34419c615); the compiler used is Blood
+0.0.20. Upstream work recommended from this slice:
 
-## Relationship with Blood
+1. pkg/vt: parse standard OSC 52 clipboard read/write and emit a clipboard event (currently
+   pass-through in v0.0.20; iTerm2 OSC 1337 Copy and Kitty 5528/5522 events work).
+2. pkg/vt/ui.terminal: include Sixel DCS decoding in the release packages (present on Blood dev
+   HEAD 738ef2e, absent from pinned 0.0.20 package store); Oxide tolerates Sixel safely and tests
+   the documented blocker.
+3. Build: link dependency C sources for --target android-arm64 (pty.c was copied into
+   hosts/android/android/host as documented local glue) and keep ANativeActivity_onCreate/JNI
+   exports for cdylib targets (entry_shim.c retained for Blood 0.0.20).
+4. Android host: native OS clipboard/IME commit and accessibility node projection in Blood's
+   C host were stubbed in 0.0.20; Oxide's Kotlin host + JNI bridge now wire clipboard write/read,
+   InputConnection IME preedit/commit, insets, and announcements, while full Android a11y node
+   projection remains upstream/later work and device execution is unverified here.
+5. Terminal pane serialization for cross-process snapshot restore is not exposed by PaneState;
+   Android snapshots persist config only.
 
-Oxide tracks Blood's public `std` and `pkg/ui` APIs and pins the Blood revision it builds against. Because Blood is pre-alpha, an Oxide release may require a specific Blood revision; there is no compatibility promise before 1.0.
-
-Oxide's job is to make Blood pleasant for full applications without hiding Blood. App state is ordinary Blood data, effects are explicit, and platform behavior remains inspectable.
+Local platform glue is limited to hosts/android/ (Kotlin host, JNI bridge, and vendored Blood
+Android host files recorded in hosts/android/VENDORED.md).
 
 ## Security note
 
-Blood's own cryptography and TLS are pre-alpha and **unaudited** (`std.crypto`, BLAKE3 in `std.hash`, `pkg/tls`, `pkg/http/tls`, JWT/BLS/KZG/secp256k1/Merkle packages). Oxide must not use them for production secrets or network security, and must not describe them as audited. Where production crypto/TLS is needed, Oxide will expose narrow, isolated bindings to established audited libraries (or use platform TLS) and document their audit status and limitations. See [Security](docs/security.md).
+Blood's own cryptography and TLS are pre-alpha and **unaudited** (std.crypto, BLAKE3 in
+std.hash, pkg/tls, pkg/tls.io, pkg/http/tls, pkg/jwt, pkg/bls, pkg/kzg, pkg/merkle,
+pkg/secp256k1). Oxide does not use them in this slice (the terminal makes no network connections
+and uses local PTY only). Production crypto/TLS will use isolated reviewed bindings or platform TLS
+with audit-status documentation in NOTICE and docs/security.md. See [docs/security.md](docs/security.md).
 
 ## Documentation
 
-- Planned public site: [https://rileycalhoun.github.io/oxide/](https://rileycalhoun.github.io/oxide/)
-- Source: [`docs/`](docs/) — maintained with the code and published by `.github/workflows/pages.yml` once the repository is public (GitHub Pages is unavailable on the current private-repo plan).
-- Contributing/agent rules: [`AGENTS.md`](AGENTS.md).
+- Public docs source: [docs/](docs/)
+- Architecture: [docs/architecture.md](docs/architecture.md)
+- Terminal app: [docs/terminal.md](docs/terminal.md)
+- Android host: [docs/android-host.md](docs/android-host.md)
+- Building and packaging: [docs/building.md](docs/building.md)
+- Roadmap: [docs/roadmap.md](docs/roadmap.md)
+- Security: [docs/security.md](docs/security.md)
+- Contributing/agent rules: [AGENTS.md](AGENTS.md)
 
-## Status and license
+## Relationship with Blood
 
-Oxide is licensed under the [Apache License, Version 2.0](LICENSE); third-party and attribution notices live in [NOTICE](NOTICE). It remains private during pre-alpha development; a public release and contribution guide are planned, and there is no external support or compatibility commitment yet.
-
-Blood itself is MIT-licensed; see the [Blood repository](https://github.com/anomalyco/blood).
+Oxide tracks Blood's public pkg/ui, pkg/vt, pkg/ui/terminal, and pkg/pty APIs and pins the Blood
+release it builds against in package.lock. Because Blood is pre-alpha, an Oxide release may require
+a specific Blood revision; there is no compatibility promise before 1.0.

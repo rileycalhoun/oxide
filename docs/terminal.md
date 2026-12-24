@@ -1,0 +1,109 @@
+---
+title: Terminal slice 1
+layout: default
+---
+
+# Terminal slice 1
+
+apps/terminal is the first end-to-end Oxide app. It runs on Blood's terminal stack
+(pkg/vt, pkg/ui/terminal, pkg/pty) and uses oxide.app for state, messages, view, effects, and
+lifecycle. It does not fork or duplicate terminal emulation/rendering.
+
+## Implemented behavior
+
+- **Core terminal:** truecolor RGB and 256/16-color SGR, wide CJK, combining/emoji grapheme cells,
+  scrollback, resize reflow, alternate screen, synchronized output hold, DEC line sizes, cursor
+  shapes/blink, bracketed paste, mouse tracking/key encoding, password-prompt suppression.
+- **Input:** hardware/desktop keys via raw ui input routed to PaneState key encoding; text/IME
+  commit and preedit composition; soft keyboard/IME cursor updates through host effects;
+  pointer down/up/move with multi-click selection, drag selection, wheel scroll, touch/pointer
+  routing through the root input handler.
+- **Selection/clipboard/search:** selection copy (Cmd+C on macOS / Ctrl+Shift+C elsewhere via
+  PaneState shortcuts or palette), paste through host clipboard effect and PaneState safe-paste
+  policy, find bar with query, case toggle, next/previous and match highlights via PaneState overlay.
+- **Tabs and splits:** tabs, recursive binary horizontal/vertical split tree with resizable-pane
+  model, active pane focus, directional focus actions, close pane/tab, PTY resize propagation,
+  window title sync from pane title/cwd.
+- **Shell integration:** stages zsh/bash/fish integration scripts and env wrappers; handles
+  OSC 133 prompt/command marks and prompt-jump actions, OSC 7 and OSC 9;9 cwd updates, and
+  iTerm2 OSC 1337 Copy clipboard writes. Root command bar surfaces cwd/title through host title.
+- **Command palette and settings:** Cmd+K / Ctrl+K palette with fuzzy-ish substring filter and
+  execute actions; Cmd+, settings overlay toggles theme, font size, scrollback cycle, shell
+  integration, copy-on-select, cursor blink; config file parser supports appearance, font_size,
+  scrollback, toggles, and bind.<action>=<chord> keybinding overrides. Defaults cover new tab,
+  close pane, split right/down, focus direction, next/prev/select tab, palette, settings, find,
+  font size, prompt jumps, clear scrollback, quit.
+- **Theming/visuals:** Blood dark/light terminal palettes, themed tab bar with active accent and
+  control buttons, divider backgrounds, rounded palette/settings cards with overlay scrim, scrollbar
+  thumb, cursor styling from ui.terminal renderer, Flyweight-less simple chrome.
+- **Kitty graphics:** direct Kitty image commands decode into PaneState media; on_frame_io uploads
+  pending media via PaneState.sync_gpu_media(mut sh) and pane renderer draws placements. Kitty
+  Unicode placeholders/custom glyphs are handled by the Blood stack.
+
+## Keyboard defaults
+
+| Action | Chord |
+| --- | --- |
+| New tab | cmd+t |
+| Close pane | cmd+w |
+| Split right | cmd+d |
+| Split down | cmd+shift+d |
+| Focus pane left/right/up/down | cmd+alt+arrows or cmd+alt+h/j/k/l |
+| Next/previous tab | cmd+shift+] / cmd+shift+[ |
+| Select tab | cmd+1..9 |
+| Command palette | cmd+k |
+| Settings | cmd+, |
+| Find | cmd+f |
+| Previous/next prompt mark | cmd+shift+up / cmd+shift+down |
+| Font increase/decrease/reset | cmd+= / cmd+- / cmd+0 |
+| Quit | cmd+q |
+
+On Linux/Windows hosts Blood maps the primary Ctrl key to the cmd bit, so cmd+... chords work
+there too; PaneState receives platform-correct Ctrl/Super mapping (Ctrl+C stays SIGINT on
+non-macOS while Cmd+C copies on macOS).
+
+## Configuration
+
+Config path: $OXIDE_CONFIG if set, else $HOME/.config/oxide/terminal.conf.
+
+~~~text
+appearance = dark            # dark | light
+font_size = 13
+scrollback = 10000
+shell_integration = true
+copy_on_select = false
+cursor_blink = true
+bind.open_palette = cmd+;
+bind.split_right = cmd+d
+~~~
+
+Interactive settings/keybinding changes mark the config dirty and are persisted atomically to the
+same path on the next native frame. Unknown keys/malformed values are ignored. Supported bind
+actions include the action names from
+the palette and settings (new_tab, close_pane, split_right, split_down, focus_left/right/up/down,
+next_tab, prev_tab, prev_prompt, next_prompt, open_palette, open_settings, find, toggle_theme,
+font_increase/decrease/reset, clear_scrollback, toggle_shell_integration, toggle_copy_on_select,
+toggle_cursor_blink, cycle_scrollback, quit).
+
+## Upstream Blood gaps recorded for this slice
+
+Pinned Blood release packages (v0.0.20, package.lock commit aca318dd3399d2e5fd63f1c4ac201eb34419c615):
+
+1. **Standard OSC 52 is not parsed.** pkg/vt v0.0.20 explicitly leaves OSC 52 pass-through (see
+   pkg/vt/protocol_wiring_tests.blood note "Unhandled OSC 52 ... left for PR #7884"). The app still
+   supports iTerm2 OSC 1337 Copy and Kitty 5522 extended clipboard events when forwarded; standard
+   OSC 52 copy/paste requires an upstream pkg/vt parser/event (preferred upstream fix, not forked in
+   Oxide).
+2. **DEC Sixel decoding is absent in v0.0.20 packages.** Blood dev HEAD 738ef2e has
+   pkg/vt/protocol/sixel.blood and DCS-to-Kitty-store decoding; the pinned v0.0.20 release cache
+   does not, so Sixel bytes are tolerated safely but produce no placement. Kitty direct graphics
+   smoke passes. Upgrading the Blood pin picks up Sixel without Oxide changes.
+3. **Terminal pane serialization/persistence.** PaneState does not expose a scrollback/screen
+   serializer; Android snapshot persistence saves terminal config only (theme/font/scrollback/
+   toggles), not live pane contents.
+4. **Android host gaps:** clipboard writes/reads are wired through the runtime Host effects ->
+   C bridge (oxide_android_clipboard_write/read) -> Kotlin host ClipboardManager helpers, and
+   accessibility announcements go through the JNI bridge to the Kotlin decor view. Full Android
+   accessibility node projection from ui.android remains a Blood C-host gap (stub), and device
+   execution of clipboard/IME/a11y/soft-keyboard paths is still unverified in this environment
+   (no arm64 device/KVM; see docs/android-host.md).

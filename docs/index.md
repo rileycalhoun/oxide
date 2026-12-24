@@ -11,35 +11,22 @@ layout: default
 > Oxide is licensed under the [Apache License 2.0](https://github.com/rileycalhoun/oxide/blob/main/LICENSE);
 > public release and contribution terms are TBD.
 
-Oxide is the application layer above Blood's existing `pkg/ui` framework. It adds
-the pieces a real product needs on top of Blood's native UI engine:
-
-- app runtime, state, lifecycle, sessions, commands, and effects
-- navigation, routes, pages, dialogs, deep links, and Back policy
-- cross-platform design tokens and a component kit
-- capability-based platform services with deterministic test replacements
-- headless testing, inspection, snapshots, and a Blood-written CLI
-- packaging and project workflows for every supported platform
-
-Oxide is a **fresh Blood-native codebase**, not a port of the archived Rune-based
-Oxide.
+Oxide is the application layer above Blood's existing pkg/ui framework. The first end-to-end slice
+is a complete terminal application for Android and macOS built directly on Blood's virtual
+terminal, terminal pane renderer, PTY, and native UI host.
 
 ## Explore
 
-- [Architecture](architecture.html) — how Oxide sits on Blood's `pkg/ui`
-- [Android host](android-host.html) — why the Android host layer is Kotlin
-- [Roadmap](roadmap.html) — phased plan from foundations to public release
-- [Security](security.html) — crypto/TLS posture and the audited-binding exception
+- [Architecture](architecture.html) — how Oxide sits on Blood's pkg/ui and terminal stack
+- [Terminal slice 1](terminal.html) — features, keybindings, config, shell integration, known gaps
+- [Android host](android-host.html) — Kotlin Activity/View host, JNI bridge, surface handoff
+- [Building and packaging](building.html) — Blood CLI, macOS app bundle, Android APK
+- [Roadmap](roadmap.html) — phased plan and what remains
+- [Security](security.html) — crypto/TLS posture and audited-binding policy
 - [Repository README](https://github.com/rileycalhoun/oxide#readme)
 - [Blood](https://github.com/anomalyco/blood)
 
 ## Platforms
 
-Android, iOS, macOS, Windows, Linux, and Web (WebAssembly) are designed in from
-day one. Host support lands incrementally, with Android as the active proving
-ground.
-
-## Source
-
-Development is private during pre-alpha. When the repository opens, this site is
-built from [`docs/`](https://github.com/rileycalhoun/oxide/tree/main/docs).
+Android arm64 and macOS are the slice-1 targets. iOS, Windows, Linux desktop, and Web/WASM are
+designed in from day one and land later behind the same oxide.app API.

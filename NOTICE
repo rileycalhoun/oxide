@@ -29,3 +29,17 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+Vendored Blood Android host and pty.c
+-------------------------------------
+Files under hosts/android/android/ (AndroidApp.h, host/*, except oxide_jni_bridge.c) and
+hosts/android/{ui_host_abi.h,ui_host_abi_gen.h,ui_clips.h,mac/ui_types.h} are copied from Blood
+v0.0.20 (https://github.com/anomalyco/blood), Copyright (c) 2026 Anomaly, licensed under the MIT
+License (same license text as above). See hosts/android/VENDORED.md for the local modification list.
+
+Kotlin standard library (Android APK)
+-------------------------------------
+The Android APK bundles kotlin-stdlib 2.2.21 (https://github.com/JetBrains/kotlin), Copyright
+2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors, licensed under the Apache
+License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0). The Kotlin compiler is used as
+a build-time tool only and is not distributed by this repository.

@@ -3,70 +3,64 @@ title: Android host
 layout: default
 ---
 
-# Android host (Kotlin)
+# Android host (Kotlin + narrow JNI/C bridge)
 
-Android's official languages are **Kotlin and Java**, with Kotlin as Google's
-recommended first-class language for Android app development. Oxide uses a
-Kotlin host for the Android platform layer.
+Oxide uses a thin Kotlin Android host for platform glue, paired with Blood's vendored C23
+NativeActivity host and a small JNI bridge. Kotlin is never used for terminal/app logic.
 
-## Why Kotlin
+## Files
 
-- Managed memory safety on Android's ART runtime for host lifecycle, UI surfaces,
-  input, IME, accessibility, clipboard, and intent handling.
-- Direct access to the Android framework APIs Oxide needs:
-  `Activity`/`View`, `SurfaceView`, `Choreographer`, `InputConnection`,
-  `AccessibilityNodeProvider`, `ClipboardManager`, pickers, and intents.
-- Avoids writing large amounts of Android lifecycle and framework glue in C/JNI.
-- Matches the proven architecture used by Anomaly's Rune: Kotlin owns the
-  Android Activity/View host and bridges over JNI to the native UI runtime.
-
-This is a deliberate, narrow exception to the Blood-first rule: **Kotlin is
-used only for the Android host layer, never for Oxide app/framework logic.**
+- hosts/android/kotlin/.../MainActivity.kt — NativeActivity subclass: lifecycle/config callbacks,
+  WindowInsets listener, IME/InputConnection view, clipboard helpers, Back/key dispatch, a11y
+  announcement.
+- hosts/android/kotlin/.../TerminalInputView.kt — tiny non-drawing View hosting InputConnection,
+  forwarding composing/commit/delete/key operations to native via JNI.
+- hosts/android/android/host/oxide_jni_bridge.c — JNI array/string lifting and event injection into
+  Blood's Android host ABI; no app logic.
+- hosts/android/android/host/native_activity.c + siblings — vendored Blood v0.0.20 C23 Android
+  host (surface/ANativeWindow lifetime, AInputQueue, Choreographer, Vulkan renderer/text atlas),
+  with three appended C helpers for the Kotlin JNI bridge. See hosts/android/VENDORED.md.
+- hosts/android/main.blood — Blood Android entry: exports blood_android_open/close/event/snapshot,
+  routes into ui.android.Surface with oxide.app Runtime, pumps local PTY I/O, syncs config
+  snapshots, exports ANativeActivity_onCreate shim and JNI wrapper symbols.
 
 ## Boundary
 
-```text
-Blood app + oxide.app/oxide.kit/oxide.nav/oxide.theme/oxide.test
-                         │
-                         │ narrow JNI / C ABI bridge
-                         ▼
-Kotlin Android host (Activity / View / lifecycle / input / IME / a11y / intents)
-                         │
-                         ▼
-Android framework APIs + native surface/GPU bridge
-```
+~~~text
+Kotlin MainActivity / TerminalInputView
+  │ lifecycle, insets, InputConnection, clipboard, a11y
+  ▼ JNI bridge (oxide_jni_bridge.c -> oxide_android_inject_event)
+Blood terminal.android entry (hosts/android/main.blood)
+  │ oxide.app Runtime<TerminalApp, Msg>, ui.android.Surface
+  ▼
+Blood C23 NativeActivity host (vendored) -> Vulkan/ANativeWindow
+~~~
 
-**Kotlin owns:**
-- Activity/View lifecycle and configuration changes
-- Surface/ANativeWindow lifetime and presentation handoff
-- Input, Back, IME (`InputConnection`), soft keyboard, clipboard, accessibility
-- Insets, display density, dark mode, safe areas
-- Intents, deep links, photo/document pickers, sharing, haptics, permissions
+- Surface/ANativeWindow ownership remains with Blood's NativeActivity host callbacks; Kotlin never
+  touches raw surface pointers.
+- Kotlin converts WindowInsets dp values and IME commits/preedit; C bridge validates active host
+  slot and calls the Blood Android event ABI on the UI thread. Inset events update ui.android
+  Surface insets and TerminalApp safe-area layout (top/bottom/left/right spacing).
+- Surface.requests ORs REQ_WANTS_KEYBOARD so the soft keyboard can appear for terminal input; the
+  Kotlin focus View provides InputConnection commit/preedit/delete/key routing.
+- Kotlin InputConnection sends IME commit/preedit to the Blood runtime; deletion/key events are
+  forwarded as key events so the terminal handles terminal semantics.
+- Back is delivered by the C host input queue (Escape/Quit policy); Kotlin hides the IME on Back
+  when the soft keyboard is accepting text. Manifest disables predictive back callback so Back
+  still reaches native.
+- Clipboard: terminal copy/selection effects and paste requests are synchronized between the
+  runtime Host and Android ClipboardManager via the C/Kotlin JNI bridge; host-side tests verify the
+  runtime Host write/paste handoff, and APK verification confirms the exported JNI symbols and dex
+  methods exist.
+- Accessibility basics: window decor content description and JNI-bridged announcements to the
+  Kotlin decor view; full Android accessibility node projection is a known gap in Blood's
+  ui.android C host stub.
+- IME: the focus View supplies an InputConnection that forwards composing/preedit/commit/delete/key
+  operations through the JNI bridge; soft keyboard is requested with REQ_WANTS_KEYBOARD. These
+  paths compile and are packaged in the APK but remain unverified on a physical arm64 device.
 
-**Blood owns:**
-- everything above the platform boundary: state, messages, effects, layout,
-  rendering, components, navigation, theming, and tests
+## Build
 
-**Allowed native glue:**
-- A minimal JNI/C bridge may remain where Android exposes only C/JNI entry points
-  (for example obtaining an `ANativeWindow` from a Kotlin `Surface` or
-  registering native callbacks). Keep this thin, isolated, documented, and
-  reviewed; it is not a place for app logic.
-
-## Build and packaging
-
-- Kotlin host sources live under `hosts/android/` (planned).
-- Build orchestration should be driven by Blood tooling where practical, calling
-  the Android toolchain (`kotlinc`, `d8`, `aapt2`, `zipalign`, `apksigner`,
-  NDK/Clang for the native bridge).
-- Prefer Android framework APIs over AndroidX; add any third-party dependency
-  only after license/NOTICE review.
-- Keep the Android host free of secrets and business logic.
-
-## Security notes
-
-- Kotlin's managed runtime removes memory-safety classes of bugs from the host
-  layer, but JNI boundaries, native surfaces, and shared handles still require
-  careful validation and thread discipline.
-- Cryptography/TLS policy is unchanged: Blood's own crypto/TLS is unaudited;
-  production crypto/TLS uses isolated audited bindings or platform TLS.
+The APK bundles classes.dex (Kotlin host + kotlin-stdlib) and lib/arm64-v8a/liboxide_terminal.so
+(Blood cdylib + vendored host + pty.c). See [Building](building.html) for exact env variables and
+the Blood CLI command.

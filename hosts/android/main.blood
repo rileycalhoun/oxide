@@ -1,0 +1,242 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Android NativeActivity entry points for Oxide Terminal. Uses the shared oxide.app runtime and
+/// ui.android Surface; the Kotlin host layer feeds lifecycle/IME/insets through the narrow JNI
+/// bridge (hosts/android/android/host/oxide_jni_bridge.c) and the Blood event ABI below.
+namespace terminal.android
+
+const SNAPSHOT_MAGIC: [u8; 4] = [79u8, 88u8, 84u8, 77u8] // OXTM
+
+pub struct AndroidState {
+    pub rt: oxide.app.Runtime<terminal.TerminalApp, terminal.Msg>
+    pub surface: ui.android.Surface<terminal.Msg>
+    pub left: f32
+    pub top: f32
+    pub right: f32
+    pub bottom: f32
+}
+
+fn encode_snapshot(app: terminal.TerminalApp, mut out: [u8]) -> u64 {
+    let required: u64 = 12u8.to_u64() + 4u64 + 8u64 + 1u64 + 1u64 + 1u64 + 1u64
+    if out.len < required { return required }
+    out[0] = SNAPSHOT_MAGIC[0]
+    out[1] = SNAPSHOT_MAGIC[1]
+    out[2] = SNAPSHOT_MAGIC[2]
+    out[3] = SNAPSHOT_MAGIC[3]
+    out[4] = if app.config.dark { 1u8 } else { 0u8 }
+    let fs_bits: u32 = app.config.font_size.to_bits()
+    let sb: u64 = app.config.scrollback_lines
+    for i in 0..4u64 {
+        out[5u64 + i] = ((fs_bits >> (i * 8u64).to_u32()) & 255u32).to_u8()
+    }
+    for i in 0..8u64 {
+        out[9u64 + i] = ((sb >> (i * 8u64)) & 255u64).to_u8()
+    }
+    out[17u64] = if app.config.shell_integration { 1u8 } else { 0u8 }
+    out[18u64] = if app.config.copy_on_select { 1u8 } else { 0u8 }
+    out[19u64] = if app.config.cursor_blink { 1u8 } else { 0u8 }
+    out[20u64] = 0u8
+    required
+}
+
+fn snapshot_config(bytes: [u8]) -> terminal.TerminalConfig {
+    if bytes.len < 20u64 { return terminal.TerminalConfig.default() }
+    if bytes[0] != SNAPSHOT_MAGIC[0] || bytes[1] != SNAPSHOT_MAGIC[1] || bytes[2] != SNAPSHOT_MAGIC[2] || bytes[3] != SNAPSHOT_MAGIC[3] {
+        return terminal.TerminalConfig.default()
+    }
+    let fs_bits: u32 = bytes[5u64].to_u32()
+        | (bytes[6u64].to_u32() << 8u32)
+        | (bytes[7u64].to_u32() << 16u32)
+        | (bytes[8u64].to_u32() << 24u32)
+    let fs: f32 = std.f32.from_bits(fs_bits)
+    if !(std.f32.is_finite(fs) && fs >= 8.0 && fs <= 28.0) { fs = 13.0 }
+    let sb: u64 = 0u64
+    for i in 0..8u64 {
+        sb = sb | (bytes[9u64 + i].to_u64() << (i * 8u64).to_u32())
+    }
+    if sb < 100u64 || sb > 1000000u64 { sb = 10000u64 }
+    let cfg = terminal.TerminalConfig.default()
+    cfg.dark = bytes[4u64] != 0u8
+    cfg.font_size = fs
+    cfg.scrollback_lines = sb
+    cfg.shell_integration = bytes[17u64] != 0u8
+    cfg.copy_on_select = bytes[18u64] != 0u8
+    cfg.cursor_blink = bytes[19u64] != 0u8
+    cfg
+}
+
+@export("blood_android_open")
+pub fn android_open(snapshot: [u8]) -> u64 {
+    let cfg = snapshot_config(snapshot)
+    let app = terminal.TerminalApp.new(412.0, 824.0)
+    let app2 = terminal.TerminalApp.with_config(move app, cfg)
+    let rt = oxide.app.Runtime.new(move app2, 412.0, 824.0)
+    let state = AndroidState {
+        rt: move rt,
+        surface: ui.android.Surface.new<terminal.Msg>(512u64, if snapshot.len >= 20u64 && snapshot[4u64] != 0u8 { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }),
+        left: 0.0, top: 0.0, right: 0.0, bottom: 0.0,
+    }
+    let boxed = std.hot.try_box_new<AndroidState>(move state)
+    match move boxed {
+        .Ok(handle) => {
+            provide {
+                std.sys.SystemEnv, std.sys.SystemFs, std.sys.FsSys,
+                std.os.Libc, pty.PtySys,
+            } {
+                let .Some(state) = std.hot.try_box_take<AndroidState>(handle) else { return 0u64 }
+                state.rt.state.start_pending()
+                std.hot.box_put<AndroidState>(handle, move state)
+            }
+            handle
+        }
+        .Err(_) => 0u64
+    }
+}
+
+@export("blood_android_close")
+pub fn android_close(handle: u64) -> bool {
+    let .Some(state) = std.hot.try_box_take<AndroidState>(handle) else { return false }
+    provide { std.os.Libc, pty.PtySys } {
+        state.rt.state.shutdown_io()
+    }
+    std.hot.try_box_drop<AndroidState>(handle)
+}
+
+fn apply_insets(mut state: AndroidState) {
+    let insets = ui.android.Insets { left: state.left, top: state.top, right: state.right, bottom: state.bottom }
+    let _ = ui.android.Surface.set_insets(mut state.surface, insets)
+    state.rt.state.set_insets(state.left, state.top, state.right, state.bottom)
+    state.rt.state.refresh_layout()
+}
+
+fn sync_android_host(mut rt: oxide.app.Runtime<terminal.TerminalApp, terminal.Msg>, handle: u64) needs { OxideJniBridge } {
+    if rt.host.take_clipboard_write() is .Some(text) {
+        let bytes = std.bytes.of_str(text)
+        let _ = OxideJniBridge.clipboard_write(handle, bytes.view_of())
+    }
+    if rt.host.paste_requested() {
+        let buf = std.buf.filled<u8>(16384u64, 0u8)
+        let dst = std.buf.slice_mut<u8>(mut buf, 0u64, 16384u64)
+        let n = OxideJniBridge.clipboard_read(handle, mut dst)
+        let text: str = if n > 0u64 { std.text.from_utf8_lossy(std.buf.slice<u8>(buf, 0u64, n)) } else { "" }
+        rt.host.set_clipboard(text)
+    }
+}
+
+@export("blood_android_event")
+pub fn android_event(
+    handle: u64,
+    kind: u32,
+    mods: u32,
+    a: i32,
+    b: i32,
+    now_ns: u64,
+    reduce_motion: bool,
+    text: [u8],
+) -> u32 {
+    let _ = reduce_motion
+    let .Some(state) = std.hot.try_box_take<AndroidState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<AndroidState>(handle, move state) }
+    if kind == 201u32 {
+        state.left = a.to_f32() / 16.0
+        state.top = b.to_f32() / 16.0
+        apply_insets(mut state)
+        return ui.android.REQ_WANTS_FRAME
+    }
+    if kind == 202u32 {
+        state.right = a.to_f32() / 16.0
+        state.bottom = b.to_f32() / 16.0
+        apply_insets(mut state)
+        return ui.android.REQ_WANTS_FRAME
+    }
+    let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
+    let win = state.surface.inner.window
+    let rt = state.rt
+    ui.android.route(mut win, mut rt, ev)
+    let is_resize = kind == ui.engine.EV_RESIZE
+    let is_tick = kind == ui.engine.EV_TICK
+    if is_resize {
+        let w: f32 = a.to_f32() / 16.0
+        let h: f32 = b.to_f32() / 16.0
+        oxide.app.App.on_event(mut rt.state, .Resize { width: w, height: h }, mut rt.host)
+        rt.host.width = w
+        rt.host.height = h
+    }
+    if is_tick {
+        oxide.app.App.on_event(mut rt.state, .Tick { now_ns }, mut rt.host)
+        provide {
+            std.os.Libc, pty.PtySys, std.sys.SystemEnv, std.sys.SystemFs, std.sys.FsSys,
+        } {
+            rt.state.pump_io()
+        }
+        rt.state.flush_host(mut rt.host)
+    }
+    provide { OxideJniBridge } {
+        sync_android_host(mut rt, handle)
+    }
+    oxide.app.pump(mut win, mut rt)
+    state.surface.inner.window = move win
+    state.rt = move rt
+    provide { ui.WindowHost } {
+        ui.android.Surface.frame(mut state.surface, state.rt, handle)
+    }
+    let flags = ui.android.Surface.requests(state.surface, 0u32, true)
+    flags | ui.android.REQ_WANTS_FRAME | ui.android.REQ_WANTS_KEYBOARD
+}
+
+@export("blood_android_snapshot")
+pub fn android_snapshot(handle: u64, mut out: [u8]) -> u64 {
+    let .Some(state) = std.hot.try_box_take<AndroidState>(handle) else { return 0u64 }
+    defer { std.hot.box_put<AndroidState>(handle, move state) }
+    encode_snapshot(state.rt.state, mut out)
+}
+
+extern service AndroidHostEntry {
+    fn on_create(activity: u64, saved_state: u64, saved_state_size: u64) = "blood_android_entry_on_create"
+}
+
+@export("ANativeActivity_onCreate")
+pub fn android_activity_on_create(activity: u64, saved_state: u64, saved_state_size: u64) needs { AndroidHostEntry } {
+    AndroidHostEntry.on_create(activity, saved_state, saved_state_size)
+}
+
+
+extern service OxideJniBridge {
+    fn active_handle() -> u64 = "oxide_android_active_handle"
+    fn now_ns() -> u64 = "oxide_android_now_ns"
+    fn inject(handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, text: [u8]) -> u32 = "oxide_android_inject_event"
+    fn ime_commit(env: u64, thiz: u64, arr: u64, composed: u8) = "oxide_jni_ime_commit"
+    fn ime_preedit(env: u64, thiz: u64, arr: u64, start: i32, end: i32) = "oxide_jni_ime_preedit"
+    fn a11y_announce(env: u64, thiz: u64, text: u64) = "oxide_jni_a11y_announce"
+    fn clipboard_write(handle: u64, text: [u8]) -> u32 = "oxide_android_clipboard_write"
+    fn clipboard_read(handle: u64, mut out: [u8]) -> u64 = "oxide_android_clipboard_read"
+}
+
+@export("Java_com_rileycalhoun_oxide_terminal_MainActivity_nativeInsets")
+pub fn jni_insets(env: u64, thiz: u64, left: i32, top: i32, right: i32, bottom: i32) needs { OxideJniBridge } {
+    let _ = env
+    let _ = thiz
+    let h = OxideJniBridge.active_handle()
+    if h == 0u64 { return }
+    let now = OxideJniBridge.now_ns()
+    let empty: [u8] = []
+    let _ = OxideJniBridge.inject(h, 201u32, 0u32, left * 16i32, top * 16i32, now, empty)
+    let _ = OxideJniBridge.inject(h, 202u32, 0u32, right * 16i32, bottom * 16i32, now, empty)
+}
+
+@export("Java_com_rileycalhoun_oxide_terminal_MainActivity_nativeImeCommit")
+pub fn jni_ime_commit(env: u64, thiz: u64, text: u64, composed: u8) needs { OxideJniBridge } {
+    OxideJniBridge.ime_commit(env, thiz, text, composed)
+}
+
+@export("Java_com_rileycalhoun_oxide_terminal_MainActivity_nativeImePreedit")
+pub fn jni_ime_preedit(env: u64, thiz: u64, text: u64, start: i32, end: i32) needs { OxideJniBridge } {
+    OxideJniBridge.ime_preedit(env, thiz, text, start, end)
+}
+
+@export("Java_com_rileycalhoun_oxide_terminal_MainActivity_nativeA11yAnnounce")
+pub fn jni_a11y_announce(env: u64, thiz: u64, text: u64) needs { OxideJniBridge } {
+    OxideJniBridge.a11y_announce(env, thiz, text)
+}
+
+pub fn main() -> u8 { 0u8 }

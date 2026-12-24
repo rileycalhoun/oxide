@@ -1,0 +1,423 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Oxide app runtime: deterministic state/messages/view/update pipeline over Blood `ui.Scene`
+/// and `ui.Window`, with explicit commands/effects and lifecycle events. The same trait runs
+/// headless (through `oxide.test.Harness` / `ui.FakeShell`) and on real native hosts.
+namespace oxide.app
+
+pub const VERSION: str = "0.1.0"
+
+/// Appearance requested for the window.
+@derive(Copy, Eq, Show)
+pub enum Appearance {
+    Dark
+    Light
+}
+
+/// Declarative single-window launch description.
+pub struct Launch {
+    pub title: str = "Oxide"
+    pub width: f32 = 960.0
+    pub height: f32 = 640.0
+    pub min_width: f32 = 0.0
+    pub min_height: f32 = 0.0
+    pub capacity: u64 = 256u64
+    pub appearance: Appearance = .Dark
+    pub tabbed: bool = false
+}
+
+/// Lifecycle event delivered outside the message/update loop.
+@derive(Eq, Show)
+pub enum Event {
+    Resize { width: f32, height: f32 }
+    Focus(bool)
+    Clipboard { text: str }
+    Tick { now_ns: u64 }
+    Pause
+    Resume
+    Shutdown
+}
+
+/// One host-side effect requested by update or lifecycle code.
+pub enum HostEffect {
+    Quit
+    Copy(str)
+    RequestPaste
+    SetTitle(str)
+    SetImeCursor(ui.ImeCursor)
+    ClearImeCursor
+    Bell
+    SetCursor(ui.PointerCursor)
+    SetAppearance(Appearance)
+    RequestTick
+}
+
+/// Platform services observed/replaced by the deterministic test harness. In real runs
+/// `oxide.app.run` mirrors these fields to the native `ui.Window`.
+pub struct Host {
+    pub width: f32
+    pub height: f32
+    pub scale: f32 = 1.0
+    pub focused: bool = true
+    pub appearance: Appearance = .Dark
+    pub clipboard: str = ""
+    pub title: str = ""
+    pub ime_cursor: Option<ui.ImeCursor> = .None
+    pub cursor: ui.PointerCursor = ui.PointerCursor.Default
+    pub bells: u64 = 0u64
+    pub wants_tick: bool = false
+    pub quit: bool = false
+    priv paste_pending: bool = false
+    priv events: Vec<Event> = []
+    priv title_dirty: bool = false
+    priv clipboard_dirty: bool = false
+    priv ime_dirty: bool = false
+    priv cursor_dirty: bool = false
+    priv appearance_dirty: bool = false
+}
+
+pub fn Host.headless(width: f32, height: f32) -> Host {
+    Host { width, height }
+}
+
+pub fn Host.quit(mut h: Host) { h.quit = true }
+pub fn Host.request_tick(mut h: Host) { h.wants_tick = true }
+pub fn Host.bell(mut h: Host) { h.bells += 1u64 }
+pub fn Host.copy_text(mut h: Host, text: str) {
+    h.clipboard = text.clone()
+    h.clipboard_dirty = true
+}
+pub fn Host.request_paste(mut h: Host) { h.paste_pending = true }
+pub fn Host.set_title(mut h: Host, title: str) {
+    h.title = title.clone()
+    h.title_dirty = true
+}
+pub fn Host.set_ime_cursor(mut h: Host, cursor: ui.ImeCursor) {
+    h.ime_cursor = .Some(cursor)
+    h.ime_dirty = true
+}
+pub fn Host.clear_ime_cursor(mut h: Host) {
+    h.ime_cursor = .None
+    h.ime_dirty = true
+}
+pub fn Host.set_cursor(mut h: Host, cursor: ui.PointerCursor) {
+    h.cursor = cursor
+    h.cursor_dirty = true
+}
+pub fn Host.set_appearance(mut h: Host, appearance: Appearance) {
+    h.appearance = appearance
+    h.appearance_dirty = true
+}
+
+/// True when update/lifecycle queued a clipboard write that has not been mirrored to a native host.
+pub fn Host.clipboard_write_pending(h: Host) -> bool { h.clipboard_dirty }
+
+/// Consume the pending clipboard write, returning the text to place on the native pasteboard.
+pub fn Host.take_clipboard_write(mut h: Host) -> Option<str> {
+    if !h.clipboard_dirty { return Option<str>.None }
+    h.clipboard_dirty = false
+    Option<str>.Some(h.clipboard.clone())
+}
+
+/// True while a paste request awaits a clipboard read (before pump turns it into an Event.Clipboard).
+pub fn Host.paste_requested(h: Host) -> bool { h.paste_pending }
+
+/// Seed the host clipboard cache from the platform pasteboard before pump delivers a paste event.
+pub fn Host.set_clipboard(mut h: Host, text: str) {
+    h.clipboard = text.clone()
+}
+
+fn Host.apply(mut h: Host, move eff: HostEffect) {
+    match move eff {
+        .Quit => h.quit()
+        .Copy(text) => h.copy_text(text)
+        .RequestPaste => h.request_paste()
+        .SetTitle(title) => h.set_title(title)
+        .SetImeCursor(cursor) => h.set_ime_cursor(cursor)
+        .ClearImeCursor => h.clear_ime_cursor()
+        .Bell => h.bell()
+        .SetCursor(cursor) => h.set_cursor(cursor)
+        .SetAppearance(a) => h.set_appearance(a)
+        .RequestTick => h.request_tick()
+    }
+}
+
+/// Commands/effects sink passed to update. UI effects delegate to Blood `ui.Cmds`; host effects
+/// are queued and applied by the runtime after update returns.
+pub struct Cmds<Msg> {
+    priv ui_cmds: ui.Cmds<Msg>
+    priv host: Vec<HostEffect>
+}
+
+pub fn Cmds.new<Msg>() -> Cmds<Msg> {
+    Cmds<Msg> { ui_cmds: ui.Cmds.new<Msg>(), host: Vec.new<HostEffect>() }
+}
+
+pub fn Cmds.send<Msg>(mut c: Cmds<Msg>, move msg: Msg) { c.ui_cmds.send(move msg) }
+pub fn Cmds.after<Msg>(mut c: Cmds<Msg>, delay: std.time.Duration, move msg: Msg) { c.ui_cmds.after(delay, move msg) }
+pub fn Cmds.focus<Msg>(mut c: Cmds<Msg>, key: ui.Id) { c.ui_cmds.focus(key) }
+pub fn Cmds.fullscreen<Msg>(mut c: Cmds<Msg>) { c.ui_cmds.fullscreen() }
+pub fn Cmds.animate<Msg>(mut c: Cmds<Msg>, key: ui.Id, prop: ui.Prop, to: f32, token: ui.motion.Token) { c.ui_cmds.animate(key, prop, to, token) }
+
+pub fn Cmds.quit<Msg>(mut c: Cmds<Msg>) { c.host.push(HostEffect.Quit) }
+pub fn Cmds.copy_text<Msg>(mut c: Cmds<Msg>, text: str) { c.host.push(HostEffect.Copy(text.clone())) }
+pub fn Cmds.request_paste<Msg>(mut c: Cmds<Msg>) { c.host.push(HostEffect.RequestPaste) }
+pub fn Cmds.set_title<Msg>(mut c: Cmds<Msg>, title: str) { c.host.push(HostEffect.SetTitle(title.clone())) }
+pub fn Cmds.set_ime_cursor<Msg>(mut c: Cmds<Msg>, cursor: ui.ImeCursor) { c.host.push(HostEffect.SetImeCursor(cursor)) }
+pub fn Cmds.clear_ime_cursor<Msg>(mut c: Cmds<Msg>) { c.host.push(HostEffect.ClearImeCursor) }
+pub fn Cmds.bell<Msg>(mut c: Cmds<Msg>) { c.host.push(HostEffect.Bell) }
+pub fn Cmds.set_cursor<Msg>(mut c: Cmds<Msg>, cursor: ui.PointerCursor) { c.host.push(HostEffect.SetCursor(cursor)) }
+pub fn Cmds.set_appearance<Msg>(mut c: Cmds<Msg>, appearance: Appearance) { c.host.push(HostEffect.SetAppearance(appearance)) }
+pub fn Cmds.request_tick<Msg>(mut c: Cmds<Msg>) { c.host.push(HostEffect.RequestTick) }
+
+/// Application state contract: ordinary Blood data plus explicit view/update/lifecycle methods.
+/// `on_event` mutates state and host effects directly; `draw` stays a pure view of state.
+pub trait App<Msg> {
+    fn draw(s: Self, mut v: ui.View<Msg>)
+    fn update(mut s: Self, msg: Msg, mut cmds: Cmds<Msg>)
+    fn on_event(mut s: Self, ev: Event, mut host: Host) from {}
+}
+
+/// Pure app runtime handed to Blood `ui.Scene`; owns app state + host contract, never a scene
+/// or window, so tests and native runs share identical dispatch.
+pub struct Runtime<S, Msg> {
+    pub state: S
+    pub host: Host
+}
+
+pub fn Runtime.new<S, Msg>(move state: S, width: f32, height: f32) -> Runtime<S, Msg> {
+    Runtime<S, Msg> { state: move state, host: Host.headless(width, height) }
+}
+
+priv fn take_cmds<S, Msg>(mut rt: Runtime<S, Msg>, move c: Cmds<Msg>) -> ui.Cmds<Msg> {
+    for eff in move c.host {
+        rt.host.apply(move eff)
+    }
+    move c.ui_cmds
+}
+
+/// Queue one lifecycle event for the next pump.
+pub fn Runtime.push_event<S, Msg>(mut rt: Runtime<S, Msg>, move ev: Event) {
+    rt.host.events.push(move ev)
+}
+
+/// Deliver queued host events (including clipboard reads requested by `request_paste`), then
+/// invalidate the scene when state or layout may have changed.
+pub fn pump<S: App<Msg>, Msg>(mut scene: ui.Scene<Msg>, mut rt: Runtime<S, Msg>) {
+    if rt.host.paste_pending {
+        rt.host.paste_pending = false
+        let text: str = rt.host.clipboard.clone()
+        rt.host.events.push(Event.Clipboard { text })
+    }
+    let n = rt.host.events.len()
+    if n > 0u64 {
+        let events = std.mem.replace(mut rt.host.events, Vec.new<Event>())
+        for ev in move events {
+            oxide.app.App.on_event(mut rt.state, ev, mut rt.host)
+        }
+        scene.invalidate()
+    }
+}
+
+impl<S: oxide.app.App<Msg>, Msg: std.Storable> ui.App<Msg> for Runtime<S, Msg> {
+    fn draw(s: Runtime<S, Msg>, mut v: ui.View<Msg>) {
+        oxide.app.App.draw(s.state, mut v)
+    }
+    fn on(mut s: Runtime<S, Msg>, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        let c: Cmds<Msg> = Cmds.new<Msg>()
+        oxide.app.App.update(mut s.state, msg, mut c)
+        let host = std.mem.replace(mut c.host, Vec.new<HostEffect>())
+        for eff in move host {
+            s.host.apply(move eff)
+        }
+        let ui_cmds = std.mem.replace(mut c.ui_cmds, ui.Cmds.new<Msg>())
+        ui.Cmds.drain(mut ui_cmds, |move eff| { cmds.push(move eff) })
+    }
+}
+
+/// Route one input then pump queued host events.
+pub fn input<S: App<Msg>, Msg: std.Clone + std.Storable>(
+    mut scene: ui.Scene<Msg>,
+    mut rt: Runtime<S, Msg>,
+    ev: ui.Input,
+) {
+    scene.input(mut rt, ev)
+    pump(mut scene, mut rt)
+}
+
+/// Dispatch one application message.
+pub fn dispatch<S: App<Msg>, Msg: std.Clone + std.Storable>(
+    mut scene: ui.Scene<Msg>,
+    mut rt: Runtime<S, Msg>,
+    move msg: Msg,
+) {
+    ui.dispatch(mut scene, mut rt, msg)
+    pump(mut scene, mut rt)
+}
+
+/// Advance UI timers and motion to now_ns.
+pub fn tick<S: App<Msg>, Msg: std.Clone + std.Storable>(
+    mut scene: ui.Scene<Msg>,
+    mut rt: Runtime<S, Msg>,
+    now_ns: u64,
+) {
+    scene.input(mut rt, ui.Input.Tick { now_ns })
+    pump(mut scene, mut rt)
+}
+
+/// Deliver one lifecycle event directly.
+pub fn emit<S: App<Msg>, Msg>(
+    mut scene: ui.Scene<Msg>,
+    mut rt: Runtime<S, Msg>,
+    move ev: Event,
+) {
+    oxide.app.App.on_event(mut rt.state, ev, mut rt.host)
+    pump(mut scene, mut rt)
+    scene.invalidate()
+}
+
+/// Step one deterministic headless frame through any Backend and TextSystem.
+pub fn step<S: App<Msg>, Msg: std.Clone + std.Storable, Sh: ui.engine.Backend, T: ui.engine.TextSystem>(
+    mut scene: ui.Scene<Msg>,
+    mut rt: Runtime<S, Msg>,
+    mut shell: Sh,
+    text: T,
+) -> ui.engine.FrameKind {
+    pump(mut scene, mut rt)
+    scene.step(rt, mut shell, text)
+}
+
+/// Sync observable host state to the native window and read back OS clipboard when requested.
+fn Host.sync_native(mut h: Host, mut sh: ui.Window) needs { ui.WindowHost } {
+    if h.title_dirty {
+        let _ = sh.set_title(h.title)
+        h.title_dirty = false
+    }
+    if h.appearance_dirty {
+        let target: ui.tokens.Theme = match h.appearance {
+            .Dark => ui.tokens.Theme.Dark
+            .Light => ui.tokens.Theme.Light
+        }
+        let _ = sh.set_theme(target)
+        h.appearance_dirty = false
+    }
+    if h.clipboard_dirty {
+        let _ = sh.clipboard_write(h.clipboard)
+        h.clipboard_dirty = false
+    }
+    if h.paste_pending {
+        if sh.clipboard_read() is .Some(text) {
+            h.clipboard = text.clone()
+        }
+    }
+    if h.ime_dirty {
+        let cursor: ui.ImeCursor = match h.ime_cursor {
+            .Some(c) => c
+            .None => ui.ImeCursor.inactive()
+        }
+        let _ = sh.set_ime_cursor(cursor)
+        h.ime_dirty = false
+    }
+    if h.cursor_dirty {
+        let _ = sh.set_cursor(h.cursor)
+        h.cursor_dirty = false
+    }
+}
+
+/// Open one native window, run the app loop until quit, and close it. Returns 0 on clean exit
+/// or 2 when the window could not open. `on_frame` runs before each draw for native-only hooks
+/// such as font-metric measurement and Kitty media GPU sync.
+pub fn run<S: App<Msg>, Msg: std.Clone + std.Storable>(
+    launch: Launch,
+    move state: S,
+    move start: Option<Msg>,
+    on_frame: |mut S, mut ui.Window| -> (),
+) -> u8 needs { ui.WindowHost } {
+    let theme: ui.tokens.Theme = match launch.appearance {
+        .Dark => ui.tokens.Theme.Dark
+        .Light => ui.tokens.Theme.Light
+    }
+    let mode: ui.SurfaceMode = ui.SurfaceMode.Standard {
+        tabbed: launch.tabbed,
+        min_w_pt: launch.min_width,
+        min_h_pt: launch.min_height,
+    }
+    let sh = ui.Window.open(launch.width, launch.height, launch.title, theme, mode)
+    if !sh.is_open() { return 2u8 }
+    defer sh.close()
+    let scene: ui.Scene<Msg> = ui.Scene.open<Msg>(launch.capacity, launch.width, launch.height)
+    let rt: Runtime<S, Msg> = Runtime.new(move state, launch.width, launch.height)
+    rt.host.title = launch.title.clone()
+    rt.host.appearance = launch.appearance
+    rt.host.wants_tick = true
+    let ev_buf = std.buf.filled<ui.engine.HostEvent>(
+        32u64,
+        ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0i32, b: 0i32, t_ns: 0u64 },
+    )
+    if move start is .Some(first) {
+        dispatch(mut scene, mut rt, move first)
+    }
+    emit(mut scene, mut rt, Event.Resize { width: launch.width, height: launch.height })
+    let ptr_x: f32 = 0.0
+    let ptr_y: f32 = 0.0
+    while !rt.host.quit {
+        let tick_wanted: bool = rt.host.wants_tick
+        rt.host.wants_tick = false
+        let wait_ms: u64 = if tick_wanted { 16u64 } else { 32u64 }
+        let evs = std.buf.slice_mut<ui.engine.HostEvent>(mut ev_buf, 0u64, 32u64)
+        let n = sh.poll_window(wait_ms, mut evs, mut scene, ui.OutlineText {}, false)
+        let i: u64 = 0u64
+        while i < n && !rt.host.quit {
+            let ev = evs[i]
+            i += 1u64
+            if ev.kind == ui.engine.EV_MOVE || ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_UP {
+                ptr_x = ev.a.to_f32() / 16.0
+                ptr_y = ev.b.to_f32() / 16.0
+            }
+            if ev.kind == ui.engine.EV_RESIZE {
+                let w: f32 = ev.a.to_f32() / 16.0
+                let h: f32 = ev.b.to_f32() / 16.0
+                rt.host.width = w
+                rt.host.height = h
+                emit(mut scene, mut rt, Event.Resize { width: w, height: h })
+                scene.input(mut rt, ui.Input.Resize { width: w, height: h })
+                pump(mut scene, mut rt)
+            } else if ev.kind == ui.engine.EV_FOCUS {
+                rt.host.focused = true
+                emit(mut scene, mut rt, Event.Focus(true))
+            } else if ev.kind == ui.engine.EV_BLUR {
+                rt.host.focused = false
+                emit(mut scene, mut rt, Event.Focus(false))
+            } else if ev.kind == ui.engine.EV_QUIT {
+                rt.host.quit = true
+            } else if sh.event_input(ev, ptr_x, ptr_y) is .Some(inp) {
+                input(mut scene, mut rt, inp)
+            }
+            rt.host.sync_native(mut sh)
+        }
+        if rt.host.quit { break }
+        let now_ns: u64 = ui.WindowHost.now_ns()
+        if rt.host.scale <= 0.0 { rt.host.scale = 1.0 }
+        if sh.window_display() is .Some(dm) {
+            if std.f32.is_finite(dm.scale) && dm.scale > 0.0 { rt.host.scale = dm.scale }
+        }
+        oxide.app.App.on_event(mut rt.state, Event.Tick { now_ns }, mut rt.host)
+        let _ = on_frame(mut rt.state, mut sh)
+        if rt.host.wants_tick { scene.invalidate() }
+        tick(mut scene, mut rt, now_ns)
+        rt.host.sync_native(mut sh)
+        let kind = scene.step_host(rt, mut sh)
+        if !(kind is ui.engine.FrameKind.Idle) || sh.has_pending_submit() || scene.wants_frame() {
+            let _ = sh.present(mut scene, kind, scene.wants_frame())
+        }
+    }
+    oxide.app.App.on_event(mut rt.state, Event.Shutdown, mut rt.host)
+    let _ = on_frame(mut rt.state, mut sh)
+    0u8
+}
+
+/// No-op frame hook for apps without native-only frame work.
+pub fn noop_frame<S>(s: S, sh: ui.Window) {
+    let _ = s
+    let _ = sh
+}

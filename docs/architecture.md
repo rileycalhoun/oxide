@@ -5,61 +5,52 @@ layout: default
 
 # Architecture
 
-Oxide is the application layer over Blood's existing `pkg/ui` framework. Blood
-owns rendering, text, layout, input, motion primitives, accessibility trees,
-and native surfaces; Oxide owns app-level structure and developer experience.
+Oxide is the application layer over Blood's existing pkg/ui, pkg/vt, pkg/ui/terminal, and pkg/pty
+stack. Blood owns rendering, text shaping, layout, terminal emulation, input, accessibility, and
+native surfaces; Oxide owns the app runtime, deterministic test harness, terminal app behavior,
+Android Kotlin host glue, and build tooling.
 
-```text
-                    your Blood application
-                state · messages · view · effects
+~~~text
+                    Blood terminal application (apps/terminal)
+             state · messages · update · view · effects · lifecycle
+                              │
+                    oxide.app runtime (pkg/oxide.app)
+         App trait · Runtime<S, Msg> · Cmds/host effects · Host contract
                               │
           ┌───────────────────┼───────────────────┐
           ▼                   ▼                   ▼
-     oxide.kit          oxide.nav           oxide.theme
-   components/widgets   routes/pages/       tokens/type/
-                        dialogs/back        color/motion
-          │                   │                   │
-          └───────────────────┼───────────────────┘
-                              ▼
-                         oxide.app
-        runtime · lifecycle · sessions · services · commands
-                              │
-                              ▼
-           Blood pkg/ui  (ui · ui.app · ui.android · ui.ios
-                         · ui.web · platform hosts)
-                              │
-                              ▼
-        native OS surface + GPU  /  WebAssembly browser host
-```
+    oxide.test          Blood pkg/ui        Blood terminal stack
+  Fake backend,       Window/Scene/View    ui.terminal.PaneState
+  scripted input,     layout/render/a11y   pkg/vt, pkg/pty
+  rect snapshots                               │
+                              │                │
+                              ▼                ▼
+                    native hosts: mac AppKit/Metal · Android NativeActivity + Kotlin/JNI
+~~~
 
-## Planned layers
+## Implemented layers (slice 1)
 
-Names are provisional until packages land.
-
-| Layer | Responsibility |
-| --- | --- |
-| `oxide` | Facade re-exporting the supported public API |
-| `oxide.app` | App entry, state/runtime, lifecycle, sessions, commands/effects, environment contracts |
-| `oxide.nav` | Routes, stacks, tabs, sheets, dialogs, deep links, Back policy |
-| `oxide.theme` | Design tokens, light/dark themes, typography, spacing, color, motion |
-| `oxide.kit` | Buttons, fields, lists, navigation, overlays, feedback, components |
-| `oxide.platform` | Capability contracts and platform-service adapters |
-| `oxide.test` | Deterministic headless harness, fake services, snapshot/tree assertions |
-| `tools/oxide` | Blood-written CLI for new/dev/test/inspect/package workflows |
+| Package | Path | Responsibility |
+| --- | --- | --- |
+| oxide | pkg/oxide | Facade forwarding oxide.app.run; intentionally small |
+| oxide.app | pkg/oxide.app | State/messages/view/update trait, explicit Cmds host effects, Host contract, lifecycle Events, deterministic stepping, native single-window run loop over ui.Window/ui.Scene |
+| oxide.test | pkg/oxide.test | Harness over ui.Scene with recording ui.engine.Backend, scripted input/IME/pointer/wheel/resize/tick, element rect lookup, deterministic layout snapshots |
+| terminal | apps/terminal | Terminal app: tabs, recursive splits, palette, settings, config/keybindings, selection/copy/paste, search, IME, shell integration, Kitty media sync |
+| terminal.android | hosts/android | Android NativeActivity Blood entry + Kotlin Activity/View host + narrow JNI bridge + vendored Blood Android C host |
+| oxide.tool | tools/oxide | Blood CLI for test, Android APK build/sign, macOS app bundle build |
 
 ## Principles
 
-1. **Blood-first:** framework, examples, and tooling are Blood. No Rust,
-   Swift, JavaScript, or C app/framework layers. Limited exceptions: a thin
-   Kotlin Android host (platform lifecycle/input/IME/a11y), minimal host
-   configuration/JNI glue required by Blood's native hosts, and isolated
-   audited Rust FFI bindings for production crypto/TLS when needed.
-2. **Build on `pkg/ui`, not a fork:** no duplicate renderer, text shaper, layout
-   engine, or event loop. Missing capabilities belong upstream in Blood.
-3. **Effects over globals:** platform access uses Blood `needs` / `fails` /
-   services / layers / `provide`, so tests replace capabilities cleanly.
-4. **Cross-platform by construction:** safe areas, insets, IME, Back, lifecycle,
-   adaptive layout, input modes, and state restoration are first-class across
-   Android, iOS, macOS, Windows, Linux, and Web/WASM.
-5. **Deterministic and agent-friendly:** every app can render headless, expose
-   element trees, script input, and snapshot-test turns.
+1. **Blood-first:** framework, app, tests, and CLI are Blood. Kotlin is limited to the Android
+   platform host; C glue is limited to vendored Blood Android host files and the tiny JNI lifting
+   bridge. No Rust/crypto is present in this slice.
+2. **Build on pkg/ui, not a fork:** rendering, layout, terminal emulation, selection, search, IME,
+   Kitty graphics, and PTY I/O are Blood packages; Oxide app code supplies app-level state and
+   declarative UI chrome around ui.terminal.view_pane.
+3. **Effects over globals:** clipboard writes/reads, title changes, IME cursor updates, bell,
+   appearance, tick requests, quit, and fullscreen go through explicit commands/effects and are
+   deterministic in tests.
+4. **Deterministic and agent-friendly:** oxide.test and the terminal test suite step frames
+   headlessly through ui.FakeShell or a recording backend with no window or device.
+5. **One runtime, native and headless:** the same TerminalApp draw/update/on_event callbacks run
+   under oxide.test and the native oxide.app.run/surface hosts.

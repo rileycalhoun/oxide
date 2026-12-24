@@ -1,0 +1,535 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Pure terminal configuration, command actions, key-chord parsing/matching, and palette index.
+namespace terminal
+
+@derive(Copy, Eq, Show)
+pub enum Action {
+    NewTab
+    ClosePane
+    CloseTab
+    SplitRight
+    SplitDown
+    FocusLeft
+    FocusRight
+    FocusUp
+    FocusDown
+    NextTab
+    PrevTab
+    SelectTab(u64)
+    PrevPrompt
+    NextPrompt
+    OpenPalette
+    OpenSettings
+    Find
+    CopySelection
+    PasteClipboard
+    ClearScrollback
+    ToggleTheme
+    FontIncrease
+    FontDecrease
+    FontReset
+    ToggleShellIntegration
+    ToggleCopyOnSelect
+    ToggleCursorBlink
+    CycleScrollback
+    Quit
+}
+
+@derive(Eq, Show)
+pub struct KeyChord {
+    pub token: str
+    pub cmd: bool
+    pub ctrl: bool
+    pub shift: bool
+    pub alt: bool
+}
+
+@derive(Eq, Show)
+pub struct KeyBind {
+    pub chord: KeyChord
+    pub action: Action
+}
+
+pub struct TerminalConfig {
+    pub dark: bool = true
+    pub font_size: f32 = 13.0
+    pub scrollback_lines: u64 = 10000u64
+    pub shell_integration: bool = true
+    pub copy_on_select: bool = false
+    pub cursor_blink: bool = true
+    pub binds: Vec<KeyBind> = []
+}
+
+pub fn TerminalConfig.default() -> TerminalConfig {
+    TerminalConfig {}
+}
+
+pub fn action_from_name(name: str) -> Option<Action> {
+    if name == "new_tab" { return .Some(Action.NewTab) }
+    if name == "close_pane" || name == "close_surface" { return .Some(Action.ClosePane) }
+    if name == "close_tab" { return .Some(Action.CloseTab) }
+    if name == "split_right" { return .Some(Action.SplitRight) }
+    if name == "split_down" { return .Some(Action.SplitDown) }
+    if name == "focus_left" { return .Some(Action.FocusLeft) }
+    if name == "focus_right" { return .Some(Action.FocusRight) }
+    if name == "focus_up" { return .Some(Action.FocusUp) }
+    if name == "focus_down" { return .Some(Action.FocusDown) }
+    if name == "next_tab" { return .Some(Action.NextTab) }
+    if name == "prev_tab" || name == "previous_tab" { return .Some(Action.PrevTab) }
+    if name == "prev_prompt" || name == "jump_prev_prompt" { return .Some(Action.PrevPrompt) }
+    if name == "next_prompt" || name == "jump_next_prompt" { return .Some(Action.NextPrompt) }
+    if name == "open_palette" || name == "palette" || name == "command_palette" { return .Some(Action.OpenPalette) }
+    if name == "open_settings" || name == "settings" { return .Some(Action.OpenSettings) }
+    if name == "find" || name == "search" { return .Some(Action.Find) }
+    if name == "copy" || name == "copy_selection" { return .Some(Action.CopySelection) }
+    if name == "paste" || name == "paste_clipboard" { return .Some(Action.PasteClipboard) }
+    if name == "clear_scrollback" { return .Some(Action.ClearScrollback) }
+    if name == "toggle_theme" { return .Some(Action.ToggleTheme) }
+    if name == "font_increase" || name == "increase_font_size" { return .Some(Action.FontIncrease) }
+    if name == "font_decrease" || name == "decrease_font_size" { return .Some(Action.FontDecrease) }
+    if name == "font_reset" || name == "reset_font_size" { return .Some(Action.FontReset) }
+    if name == "toggle_shell_integration" { return .Some(Action.ToggleShellIntegration) }
+    if name == "toggle_copy_on_select" { return .Some(Action.ToggleCopyOnSelect) }
+    if name == "toggle_cursor_blink" { return .Some(Action.ToggleCursorBlink) }
+    if name == "cycle_scrollback" { return .Some(Action.CycleScrollback) }
+    if name == "quit" || name == "close_window" { return .Some(Action.Quit) }
+    .None
+}
+
+pub fn action_name(a: Action) -> str {
+    match a {
+        .NewTab => "new_tab"
+        .ClosePane => "close_pane"
+        .CloseTab => "close_tab"
+        .SplitRight => "split_right"
+        .SplitDown => "split_down"
+        .FocusLeft => "focus_left"
+        .FocusRight => "focus_right"
+        .FocusUp => "focus_up"
+        .FocusDown => "focus_down"
+        .NextTab => "next_tab"
+        .PrevTab => "prev_tab"
+        .SelectTab(_) => "select_tab"
+        .PrevPrompt => "prev_prompt"
+        .NextPrompt => "next_prompt"
+        .OpenPalette => "open_palette"
+        .OpenSettings => "open_settings"
+        .Find => "find"
+        .CopySelection => "copy_selection"
+        .PasteClipboard => "paste_clipboard"
+        .ClearScrollback => "clear_scrollback"
+        .ToggleTheme => "toggle_theme"
+        .FontIncrease => "font_increase"
+        .FontDecrease => "font_decrease"
+        .FontReset => "font_reset"
+        .ToggleShellIntegration => "toggle_shell_integration"
+        .ToggleCopyOnSelect => "toggle_copy_on_select"
+        .ToggleCursorBlink => "toggle_cursor_blink"
+        .CycleScrollback => "cycle_scrollback"
+        .Quit => "quit"
+    }
+}
+
+pub fn action_label(a: Action) -> str {
+    match a {
+        .NewTab => "New tab"
+        .ClosePane => "Close pane"
+        .CloseTab => "Close tab"
+        .SplitRight => "Split right"
+        .SplitDown => "Split down"
+        .FocusLeft => "Focus pane left"
+        .FocusRight => "Focus pane right"
+        .FocusUp => "Focus pane up"
+        .FocusDown => "Focus pane down"
+        .NextTab => "Next tab"
+        .PrevTab => "Previous tab"
+        .SelectTab(_) => "Select tab"
+        .PrevPrompt => "Jump to previous command"
+        .NextPrompt => "Jump to next command"
+        .OpenPalette => "Command palette"
+        .OpenSettings => "Settings"
+        .Find => "Find in terminal"
+        .CopySelection => "Copy selection"
+        .PasteClipboard => "Paste clipboard"
+        .ClearScrollback => "Clear scrollback"
+        .ToggleTheme => "Toggle light / dark theme"
+        .FontIncrease => "Increase font size"
+        .FontDecrease => "Decrease font size"
+        .FontReset => "Reset font size"
+        .ToggleShellIntegration => "Toggle shell integration"
+        .ToggleCopyOnSelect => "Toggle copy on select"
+        .ToggleCursorBlink => "Toggle cursor blink"
+        .CycleScrollback => "Cycle scrollback lines"
+        .Quit => "Quit terminal"
+    }
+}
+
+pub fn action_hint(a: Action) -> str {
+    match a {
+        .NewTab => "cmd+t"
+        .ClosePane => "cmd+w"
+        .CloseTab => "cmd+w"
+        .SplitRight => "cmd+d"
+        .SplitDown => "cmd+shift+d"
+        .FocusLeft => "cmd+alt+left"
+        .FocusRight => "cmd+alt+right"
+        .FocusUp => "cmd+alt+up"
+        .FocusDown => "cmd+alt+down"
+        .NextTab => "cmd+shift+]"
+        .PrevTab => "cmd+shift+["
+        .SelectTab(n) => "cmd+1..9"
+        .PrevPrompt => "cmd+shift+up"
+        .NextPrompt => "cmd+shift+down"
+        .OpenPalette => "cmd+k"
+        .OpenSettings => "cmd+,"
+        .Find => "cmd+f"
+        .CopySelection => "cmd+c"
+        .PasteClipboard => "cmd+v"
+        .ClearScrollback => ""
+        .ToggleTheme => ""
+        .FontIncrease => "cmd+="
+        .FontDecrease => "cmd+-"
+        .FontReset => "cmd+0"
+        .ToggleShellIntegration => ""
+        .ToggleCopyOnSelect => ""
+        .ToggleCursorBlink => ""
+        .CycleScrollback => ""
+        .Quit => "cmd+q"
+    }
+}
+
+pub struct PaletteItem {
+    pub action: Action
+    pub title: str
+    pub hint: str
+}
+
+pub fn palette_items() -> Vec<PaletteItem> {
+    let v: Vec<PaletteItem> = Vec.with_capacity<PaletteItem>(16u64)
+    let actions: [Action; 16] = [
+        Action.NewTab,
+        Action.PrevPrompt,
+        Action.NextPrompt,
+        Action.SplitRight,
+        Action.SplitDown,
+        Action.ClosePane,
+        Action.OpenSettings,
+        Action.Find,
+        Action.ToggleTheme,
+        Action.FontIncrease,
+        Action.FontDecrease,
+        Action.CycleScrollback,
+        Action.ToggleShellIntegration,
+        Action.ToggleCopyOnSelect,
+        Action.ToggleCursorBlink,
+        Action.ClearScrollback,
+    ]
+    for a in actions {
+        v.push(PaletteItem { action: a, title: action_label(a), hint: action_hint(a) })
+    }
+    v
+}
+
+fn ascii_lower(c: u8) -> u8 {
+    if c >= 'A' && c <= 'Z' { c + 32u8 } else { c }
+}
+
+fn trim_spaces(s: str) -> str {
+    let a: u64 = 0u64
+    let b: u64 = s.len()
+    while a < b && (s.byte(a) == ' ' || s.byte(a) == '\t' || s.byte(a) == '\r' || s.byte(a) == '\n') { a += 1u64 }
+    while b > a && (s.byte(b - 1u64) == ' ' || s.byte(b - 1u64) == '\t' || s.byte(b - 1u64) == '\r' || s.byte(b - 1u64) == '\n') { b -= 1u64 }
+    if a == 0u64 && b == s.len() { s.clone() } else { s[a..b].clone() }
+}
+
+fn eq_ci(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if ascii_lower(a.byte(i)) != ascii_lower(b.byte(i)) { return false }
+    }
+    true
+}
+
+fn starts_with_ci(s: str, prefix: str) -> bool {
+    if s.len() < prefix.len() { return false }
+    for i in 0..prefix.len() {
+        if ascii_lower(s.byte(i)) != ascii_lower(prefix.byte(i)) { return false }
+    }
+    true
+}
+
+fn contains_ci(hay: str, needle: str) -> bool {
+    if needle.len() == 0u64 { return true }
+    if needle.len() > hay.len() { return false }
+    let limit = hay.len() - needle.len()
+    for i in 0..=limit {
+        let ok = for j in 0..needle.len() {
+            if ascii_lower(hay.byte(i + j)) != ascii_lower(needle.byte(j)) { break false }
+        } else { true }
+        if ok { return true }
+    }
+    false
+}
+
+fn split_once(s: str, sep: u8) -> Option<(str, str)> {
+    for i in 0..s.len() {
+        if s.byte(i) == sep {
+            return .Some((s[0u64..i].clone(), s[i + 1u64..s.len()].clone()))
+        }
+    }
+    .None
+}
+
+pub fn parse_chord(raw: str) -> Option<KeyChord> {
+    let s = trim_spaces(raw)
+    if s.len() == 0u64 { return .None }
+    let parts: Vec<str> = s.split("+")
+    if parts.len() == 0u64 { return .None }
+    let c = false
+    let ctrl = false
+    let shift = false
+    let alt = false
+    let token = ""
+    for i in 0..parts.len() {
+        let p = trim_spaces(parts[i])
+        let last = i == parts.len() - 1u64
+        if !last {
+            if eq_ci(p, "cmd") || eq_ci(p, "command") || eq_ci(p, "super") { c = true }
+            else if eq_ci(p, "ctrl") || eq_ci(p, "control") { ctrl = true }
+            else if eq_ci(p, "shift") { shift = true }
+            else if eq_ci(p, "alt") || eq_ci(p, "opt") || eq_ci(p, "option") { alt = true }
+            else { return .None }
+        } else {
+            token = p.clone()
+        }
+    }
+    if token.len() == 0u64 { return .None }
+    let norm: str = if eq_ci(token, "comma") { "," }
+        else if eq_ci(token, "plus") { "+" }
+        else if eq_ci(token, "minus") { "-" }
+        else if eq_ci(token, "equal") { "=" }
+        else if eq_ci(token, "period") { "." }
+        else if eq_ci(token, "slash") { "/" }
+        else if eq_ci(token, "bracketleft") { "[" }
+        else if eq_ci(token, "bracketright") { "]" }
+        else {
+            let out: str = std.text.with_capacity(token.len())
+            for i in 0..token.len() { out.push_byte(ascii_lower(token.byte(i))) }
+            out
+        }
+    .Some(KeyChord { token: norm, cmd: c, ctrl, shift, alt })
+}
+
+pub fn key_token(key: ui.KeyIn) -> str {
+    match key {
+        .Tab => "tab"
+        .Enter => "enter"
+        .Escape => "escape"
+        .Backspace => "backspace"
+        .Space => "space"
+        .Delete => "delete"
+        .Home => "home"
+        .End => "end"
+        .PageUp => "pageup"
+        .PageDown => "pagedown"
+        .Left => "left"
+        .Right => "right"
+        .Up => "up"
+        .Down => "down"
+        .F { n } => {
+            let s = std.text.with_capacity(4u64)
+            s.push("f")
+            std.text.push_u64(mut s, n.to_u64())
+            s
+        }
+        .Char { ch } => {
+            let cp: u32 = if ch >= 65u32 && ch <= 90u32 { ch + 32u32 } else { ch }
+            std.text.from_scalar(cp)
+        }
+        .Hotkey { .. } => ""
+    }
+}
+
+pub fn chord_matches(ch: KeyChord, key: ui.KeyIn, mods: ui.Mods) -> bool {
+    if ch.cmd != mods.cmd || ch.ctrl != mods.ctrl || ch.shift != mods.shift || ch.alt != mods.opt {
+        return false
+    }
+    let kt = key_token(key)
+    if kt.len() == 0u64 { return false }
+    ch.token == kt
+}
+
+/// Resolve a key press to a configured/default action.
+pub fn action_for(c: TerminalConfig, key: ui.KeyIn, mods: ui.Mods) -> Option<Action> {
+    for b in c.binds {
+        if chord_matches(b.chord, key, mods) { return .Some(b.action) }
+    }
+    let cmd = mods.cmd
+    let shift = mods.shift
+    let alt = mods.opt
+    let ctrl = mods.ctrl
+    if cmd && !ctrl && !alt {
+        match key {
+            .Char { ch } => {
+                let cp: u32 = if ch >= 65u32 && ch <= 90u32 { ch + 32u32 } else { ch }
+                if cp == 116u32 && !shift { return .Some(Action.NewTab) } // t
+                if cp == 119u32 && !shift { return .Some(Action.ClosePane) } // w
+                if cp == 100u32 && !shift { return .Some(Action.SplitRight) } // d
+                if cp == 100u32 && shift { return .Some(Action.SplitDown) }
+                if cp == 107u32 && !shift { return .Some(Action.OpenPalette) } // k
+                if cp == 44u32 && !shift { return .Some(Action.OpenSettings) } // ,
+                if cp == 102u32 && !shift { return .Some(Action.Find) } // f
+                if cp == 113u32 && !shift { return .Some(Action.Quit) } // q
+                if cp == 61u32 || cp == 43u32 { return .Some(Action.FontIncrease) }
+                if cp == 45u32 { return .Some(Action.FontDecrease) }
+                if cp == 48u32 && !shift { return .Some(Action.FontReset) }
+                if cp >= 49u32 && cp <= 57u32 && !shift {
+                    return .Some(Action.SelectTab((cp - 49u32).to_u64()))
+                }
+                if shift && cp == 93u32 { return .Some(Action.NextTab) }
+                if shift && cp == 91u32 { return .Some(Action.PrevTab) }
+            }
+            .Enter => if shift { return .Some(Action.SplitDown) }
+            _ => {}
+        }
+    }
+    if cmd && shift && !ctrl && !alt {
+        match key {
+            .Up => return .Some(Action.PrevPrompt)
+            .Down => return .Some(Action.NextPrompt)
+            _ => {}
+        }
+    }
+    if cmd && alt && !ctrl && !shift {
+        match key {
+            .Left => return .Some(Action.FocusLeft)
+            .Right => return .Some(Action.FocusRight)
+            .Up => return .Some(Action.FocusUp)
+            .Down => return .Some(Action.FocusDown)
+            .Char { ch } => {
+                let cp: u32 = if ch >= 65u32 && ch <= 90u32 { ch + 32u32 } else { ch }
+                if cp == 104u32 { return .Some(Action.FocusLeft) } // h
+                if cp == 108u32 { return .Some(Action.FocusRight) } // l
+                if cp == 107u32 { return .Some(Action.FocusUp) } // k
+                if cp == 106u32 { return .Some(Action.FocusDown) } // j
+            }
+            _ => {}
+        }
+    }
+    .None
+}
+
+fn parse_bool(v: str) -> Option<bool> {
+    if eq_ci(v, "true") || v == "1" { .Some(true) }
+    else if eq_ci(v, "false") || v == "0" { .Some(false) }
+    else { .None }
+}
+
+/// Apply one key = value configuration line; unknown keys and malformed values are ignored.
+pub fn TerminalConfig.apply_line(mut c: TerminalConfig, line: str) {
+    let s = trim_spaces(line)
+    if s.len() == 0u64 || s.byte(0u64) == '#' { return }
+    let .Some((raw_key, raw_val)) = split_once(s, '=') else { return }
+    let k = trim_spaces(raw_key)
+    let v = trim_spaces(raw_val)
+    if eq_ci(k, "appearance") || eq_ci(k, "theme") {
+        if eq_ci(v, "light") { c.dark = false }
+        else if eq_ci(v, "dark") { c.dark = true }
+    } else if eq_ci(k, "font_size") {
+        let parsed: Option<f64> = try { .Some(std.num.parse_f64(v)?) } catch { _ => .None }
+        if parsed is .Some(f) {
+            if f >= 8.0 && f <= 28.0 { c.font_size = f.to_f32() }
+        }
+    } else if eq_ci(k, "scrollback") || eq_ci(k, "scrollback_lines") {
+        let parsed: Option<u64> = try { .Some(std.num.parse_u64(v)?) } catch { _ => .None }
+        if parsed is .Some(n) {
+            if n >= 100u64 && n <= 1000000u64 { c.scrollback_lines = n }
+        }
+    } else if eq_ci(k, "shell_integration") {
+        if parse_bool(v) is .Some(b) { c.shell_integration = b }
+    } else if eq_ci(k, "copy_on_select") {
+        if parse_bool(v) is .Some(b) { c.copy_on_select = b }
+    } else if eq_ci(k, "cursor_blink") {
+        if parse_bool(v) is .Some(b) { c.cursor_blink = b }
+    } else if starts_with_ci(k, "bind.") {
+        let aname_raw: str = k[5u64..k.len()].clone()
+        let aname = trim_spaces(aname_raw)
+        let act = action_from_name(aname)
+        let chord = parse_chord(v)
+        if act is .Some(action) && chord is .Some(parsed) {
+            let i: u64 = 0u64
+            while i < c.binds.len() {
+                if c.binds[i].action == action {
+                    c.binds[i] = KeyBind { chord: parsed, action }
+                    return
+                }
+                i += 1u64
+            }
+            c.binds.push(KeyBind { chord: parsed, action })
+        }
+    }
+}
+
+pub fn TerminalConfig.parse(text: str) -> TerminalConfig {
+    let cfg = TerminalConfig.default()
+    for line in text.split("\n") {
+        cfg.apply_line(line)
+    }
+    cfg
+}
+
+
+/// Render the effective configuration back to the simple line-oriented config file format.
+pub fn TerminalConfig.render(c: TerminalConfig) -> str {
+    let out = std.text.with_capacity(256u64)
+    out.push("appearance = ")
+    out.push(if c.dark { "dark" } else { "light" })
+    out.push("\n")
+    out.push("font_size = ")
+    std.text.push_u64(mut out, c.font_size.to_u64())
+    out.push("\n")
+    out.push("scrollback = ")
+    std.text.push_u64(mut out, c.scrollback_lines)
+    out.push("\n")
+    out.push("shell_integration = ")
+    out.push(if c.shell_integration { "true" } else { "false" })
+    out.push("\n")
+    out.push("copy_on_select = ")
+    out.push(if c.copy_on_select { "true" } else { "false" })
+    out.push("\n")
+    out.push("cursor_blink = ")
+    out.push(if c.cursor_blink { "true" } else { "false" })
+    out.push("\n")
+    let i: u64 = 0u64
+    while i < c.binds.len() {
+        let nm = action_name(c.binds[i].action)
+        if nm != "select_tab" {
+            out.push("bind.")
+            out.push(nm)
+            out.push(" = ")
+            if c.binds[i].chord.cmd { out.push("cmd+") }
+            if c.binds[i].chord.ctrl { out.push("ctrl+") }
+            if c.binds[i].chord.shift { out.push("shift+") }
+            if c.binds[i].chord.alt { out.push("alt+") }
+            out.push(c.binds[i].chord.token.clone())
+            out.push("\n")
+        }
+        i += 1u64
+    }
+    out
+}
+
+/// Filter palette entries by query (case-insensitive substring match on title/action name).
+pub fn palette_filtered(query: str) -> Vec<PaletteItem> {
+    let q = trim_spaces(query)
+    let src = palette_items()
+    if q.len() == 0u64 { return src }
+    let out: Vec<PaletteItem> = Vec.with_capacity<PaletteItem>(src.len())
+    for item in src {
+        if contains_ci(item.title, q) || contains_ci(action_name(item.action), q) {
+            out.push(item.clone())
+        }
+    }
+    out
+}

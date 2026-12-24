@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Small public facade over `oxide.app` and `oxide.test`. Only the supported single-window
+/// runtime surface is exposed; reusable component kit/theme/navigation layers are intentionally
+/// out of scope for terminal slice 1.
+namespace oxide
+
+pub const VERSION: str = "0.1.0"
+
+/// Facade run helper: delegates to `oxide.app.run`.
+pub fn run<S: oxide.app.App<Msg>, Msg: std.Clone + std.Storable>(
+    launch: oxide.app.Launch,
+    move state: S,
+    move start: Option<Msg>,
+    on_frame: |mut S, mut ui.Window| -> (),
+) -> u8 needs { ui.WindowHost } {
+    oxide.app.run(launch, move state, move start, on_frame)
+}

@@ -13,13 +13,17 @@ in a state another engineer can pick up without archaeology.
   writing Blood code; load the `blood` agent skill when available.
 - Blood commands: `blood guide`, `blood map`, `blood show`,
   `blood check`, `blood test`, `blood lint`, `blood build`.
-- Current repo state: documentation and GitHub Pages scaffolding only. The
-  package/workspace layout under `pkg/`, `tools/`, `examples/`, and `apps/` is
-  proposed in `README.md` and becomes real as code is added; keep the README
-  layout in sync when it does.
-- For Android work, `../blood-android-app` is the current proving-ground app.
-  Do not copy its local workarounds blindly; push missing Blood capabilities
-  upstream instead.
+- Current repo state: terminal slice 1 is implemented under `pkg/oxide`,
+  `pkg/oxide.app`, `pkg/oxide.test`, `apps/terminal`, `hosts/android`, and
+  `tools/oxide`. Run `BLOOD_CC=clang blood check` and
+  `blood test apps/terminal`; build the Blood CLI with
+  `blood build --dev oxide.tool.main -o build/oxide` and use
+  `./build/oxide build-android` / `build-mac`. Keep README/docs/roadmap current
+  when behavior, APIs, commands, or gaps change.
+- For Android work, `../blood-android-app` is the reference proving-ground app;
+  slice 1 vendors Blood v0.0.20 Android host files under `hosts/android/` per
+  `pkg/ui/android/README.md` and records local glue in `hosts/android/VENDORED.md`.
+  Push missing Blood capabilities upstream instead of forking terminal core.
 
 ## Core invariants
 

@@ -1,0 +1,280 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Deterministic headless harness for Oxide apps: frame stepping over `ui.Scene` and a counting
+/// `ui.engine.Backend`, scripted keyboard/pointer/IME input, element rect lookup, and stable
+/// layout snapshots for assertions. Uses the same `oxide.app` trait callbacks as native runs.
+namespace oxide.test
+
+/// Deterministic host text metrics matching Blood headless tests.
+pub fn default_text() -> ui.OutlineText { ui.OutlineText {} }
+
+/// Counting headless backend with public frame/a11y counters.
+pub struct RecordingShell {
+    pub presented: u64 = 0u64
+    pub quads: u64 = 0u64
+    pub runs: u64 = 0u64
+    pub hits: u64 = 0u64
+    pub strokes: u64 = 0u64
+    pub fullscreens: u64 = 0u64
+    pub a11y_updates: u64 = 0u64
+    pub cursor: ui.PointerCursor = ui.PointerCursor.Default
+    pub cursor_changes: u64 = 0u64
+}
+
+pub fn RecordingShell.new() -> RecordingShell { RecordingShell {} }
+
+pub fn RecordingShell.set_cursor(mut sh: RecordingShell, cursor: ui.PointerCursor) {
+    if sh.cursor == cursor { return }
+    sh.cursor = cursor
+    sh.cursor_changes += 1u64
+}
+
+impl ui.engine.Backend for RecordingShell {
+    fn present(mut sh: RecordingShell, decl: ui.engine.Decl, shown: ui.engine.Shown, out: ui.engine.Projected, kind: ui.engine.FrameKind) {
+        let _ = kind
+        sh.presented += 1u64
+        sh.quads = out.quads.len()
+        sh.runs = out.runs.len()
+        sh.hits = out.hits.len()
+        sh.strokes = decl.strokes.len() + shown.live.len()
+    }
+    fn projects_paint() -> bool { true }
+    fn fullscreen(mut sh: RecordingShell) { sh.fullscreens += 1u64 }
+    fn access(mut sh: RecordingShell, a: ui.engine.Access) {
+        let _ = a
+        sh.a11y_updates += 1u64
+    }
+}
+
+/// One deterministic scripted app window. State lives in `oxide.app.Runtime<S, Msg>` passed to
+/// each method so the same app callbacks run headless or on native hosts.
+pub struct Harness<Msg> {
+    pub scene: ui.Scene<Msg>
+    pub shell: RecordingShell
+    pub text: ui.OutlineText
+    pub now_ns: u64
+    pub width: f32
+    pub height: f32
+    pub frames: u64
+    pub allocs_last: u64
+}
+
+pub fn Harness.new<Msg>(capacity: u64, width: f32, height: f32) -> Harness<Msg> {
+    Harness<Msg> {
+        scene: ui.Scene.open<Msg>(capacity, width, height),
+        shell: RecordingShell.new(),
+        text: default_text(),
+        now_ns: 0u64,
+        width,
+        height,
+        frames: 0u64,
+        allocs_last: 0u64,
+    }
+}
+
+/// Step one headless frame.
+pub fn Harness.step<S: oxide.app.App<Msg>, Msg: std.Clone + std.Storable>(
+    mut h: Harness<Msg>,
+    mut rt: oxide.app.Runtime<S, Msg>,
+) -> ui.engine.FrameKind {
+    let before = std.perf.heap_allocs()
+    let scene = std.mem.replace(mut h.scene, ui.Scene.open<Msg>(1u64, h.width, h.height))
+    let shell = std.mem.replace(mut h.shell, RecordingShell.new())
+    let text = h.text
+    let kind = oxide.app.step(mut scene, mut rt, mut shell, text)
+    h.scene = scene
+    h.shell = shell
+    h.frames += 1u64
+    h.allocs_last = std.perf.heap_allocs() - before
+    kind
+}
+
+/// Route one `ui.Input` then step one frame.
+pub fn Harness.input<S: oxide.app.App<Msg>, Msg: std.Clone + std.Storable>(
+    mut h: Harness<Msg>,
+    mut rt: oxide.app.Runtime<S, Msg>,
+    ev: ui.Input,
+) -> ui.engine.FrameKind {
+    oxide.app.input(mut h.scene, mut rt, ev)
+    h.step(mut rt)
+}
+
+/// Scripted key press followed by one frame.
+pub fn Harness.key<S: oxide.app.App<Msg>, Msg: std.Clone + std.Storable>(
+    mut h: Harness<Msg>,
+    mut rt: oxide.app.Runtime<S, Msg>,
+    key: ui.KeyIn,
+    mods: ui.Mods,
+) -> ui.engine.FrameKind {
+    h.input(mut rt, ui.Input.Key { key, mods })
+}
+
+/// Scripted keyboard text (IME commit or printable text) followed by one frame.
+pub fn Harness.text_input<S: oxide.app.App<Msg>, Msg: std.Clone + std.Storable>(
+    mut h: Harness<Msg>,
+    mut rt: oxide.app.Runtime<S, Msg>,
+    text: str,
+) -> ui.engine.FrameKind {
+    h.input(mut rt, ui.Input.Commit { text: text.clone(), composed: false })
+}
+
+/// Scripted IME preedit update followed by one frame.
+pub fn Harness.preedit<S: oxide.app.App<Msg>, Msg: std.Clone + std.Storable>(
+    mut h: Harness<Msg>,
+    mut rt: oxide.app.Runtime<S, Msg>,
+    text: str,
+    cursor: u32,
+) -> ui.engine.FrameKind {
+    h.input(mut rt, ui.Input.Preedit { text: text.clone(), cursor_start: cursor, cursor_end: cursor })
+}
+
+/// Scripted pointer press at `(x, y)` followed by one frame.
+pub fn Harness.down<S: oxide.app.App<Msg>, Msg: std.Clone + std.Storable>(
+    mut h: Harness<Msg>,
+    mut rt: oxide.app.Runtime<S, Msg>,
+    x: f32,
+    y: f32,
+) -> ui.engine.FrameKind {
+    h.input(mut rt, ui.Input.Down { x, y })
+}
+
+/// Scripted pointer move followed by one frame.
+pub fn Harness.pointer_move<S: oxide.app.App<Msg>, Msg: std.Clone + std.Storable>(
+    mut h: Harness<Msg>,
+    mut rt: oxide.app.Runtime<S, Msg>,
+    x: f32,
+    y: f32,
+) -> ui.engine.FrameKind {
+    h.input(mut rt, ui.Input.Move { x, y })
+}
+
+/// Scripted pointer release at `(x, y)` followed by one frame.
+pub fn Harness.up<S: oxide.app.App<Msg>, Msg: std.Clone + std.Storable>(
+    mut h: Harness<Msg>,
+    mut rt: oxide.app.Runtime<S, Msg>,
+    x: f32,
+    y: f32,
+) -> ui.engine.FrameKind {
+    h.input(mut rt, ui.Input.Up { x, y })
+}
+
+/// Scripted wheel scroll followed by one frame.
+pub fn Harness.wheel<S: oxide.app.App<Msg>, Msg: std.Clone + std.Storable>(
+    mut h: Harness<Msg>,
+    mut rt: oxide.app.Runtime<S, Msg>,
+    x: f32,
+    y: f32,
+    dy: f32,
+) -> ui.engine.FrameKind {
+    h.input(mut rt, ui.Input.Wheel { x, y, dy })
+}
+
+/// Resize the headless viewport, notify the app lifecycle, and step one frame.
+pub fn Harness.resize<S: oxide.app.App<Msg>, Msg: std.Clone + std.Storable>(
+    mut h: Harness<Msg>,
+    mut rt: oxide.app.Runtime<S, Msg>,
+    width: f32,
+    height: f32,
+) -> ui.engine.FrameKind {
+    h.width = width
+    h.height = height
+    oxide.app.input(mut h.scene, mut rt, ui.Input.Resize { width, height })
+    rt.host.width = width
+    rt.host.height = height
+    oxide.app.emit(mut h.scene, mut rt, oxide.app.Event.Resize { width, height })
+    h.step(mut rt)
+}
+
+/// Advance deterministic time, deliver `Tick`, and step one frame.
+pub fn Harness.tick<S: oxide.app.App<Msg>, Msg: std.Clone + std.Storable>(
+    mut h: Harness<Msg>,
+    mut rt: oxide.app.Runtime<S, Msg>,
+    now_ns: u64,
+) -> ui.engine.FrameKind {
+    h.now_ns = now_ns
+    oxide.app.tick(mut h.scene, mut rt, now_ns)
+    oxide.app.emit(mut h.scene, mut rt, oxide.app.Event.Tick { now_ns })
+    h.step(mut rt)
+}
+
+/// Dispatch an application message and step one frame.
+pub fn Harness.dispatch<S: oxide.app.App<Msg>, Msg: std.Clone + std.Storable>(
+    mut h: Harness<Msg>,
+    mut rt: oxide.app.Runtime<S, Msg>,
+    move msg: Msg,
+) -> ui.engine.FrameKind {
+    oxide.app.dispatch(mut h.scene, mut rt, move msg)
+    h.step(mut rt)
+}
+
+/// Whether `id` is declared and presented in the current frame.
+pub fn Harness.has<Msg>(h: Harness<Msg>, id: ui.Id) -> bool {
+    ui.Scene.rect_of(h.scene, id) is .Some(_)
+}
+
+/// Presented rect of a live element, or `.None`.
+pub fn Harness.rect<Msg>(h: Harness<Msg>, id: ui.Id) -> Option<ui.Rect> {
+    ui.Scene.rect_of(h.scene, id)
+}
+
+/// Presented rect of a live element; traps if missing.
+pub fn Harness.expect_rect<Msg>(h: Harness<Msg>, id: ui.Id) -> ui.Rect {
+    match ui.Scene.rect_of(h.scene, id) {
+        .Some(r) => r
+        .None => {
+            assert false
+            ui.Rect.zero()
+        }
+    }
+}
+
+/// Deterministic element/rect layout snapshot for the given ids: viewport, frame counters,
+/// semantic node count, focus/hover ids, and exact presented bounds in hundredths of a point.
+pub fn Harness.snapshot<Msg>(h: Harness<Msg>, ids: [ui.Id]) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let vp = ui.Scene.vp(h.scene)
+    out.push_str("vp ")
+    out.push_u64((vp.w * 1000.0).to_u64())
+    out.push_str("x")
+    out.push_u64((vp.h * 1000.0).to_u64())
+    out.push_str(" frames ")
+    out.push_u64(h.frames)
+    out.push_str(" nodes ")
+    out.push_u64(ui.Scene.node_count(h.scene))
+    out.push_str(" a11y ")
+    out.push_u64(ui.Scene.a11y_count(h.scene))
+    out.push_str(" focus ")
+    out.push_u64(ui.Scene.focused(h.scene).bits)
+    out.push_str(" hover ")
+    out.push_u64(ui.Scene.hovered(h.scene).bits)
+    out.push_str("\n")
+    for id in ids {
+        out.push_str(std.text.show(id))
+        match ui.Scene.rect_of(h.scene, id) {
+            .Some(r) => {
+                out.push_str(" ")
+                out.push_i64((r.x * 100.0).round().to_i64())
+                out.push_str(",")
+                out.push_i64((r.y * 100.0).round().to_i64())
+                out.push_str(",")
+                out.push_i64((r.w * 100.0).round().to_i64())
+                out.push_str(",")
+                out.push_i64((r.h * 100.0).round().to_i64())
+            }
+            .None => { out.push_str(" missing") }
+        }
+        out.push_str("\n")
+    }
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+/// Compare a snapshot with an expected string (traps on mismatch).
+pub fn Harness.assert_snapshot<Msg>(h: Harness<Msg>, ids: [ui.Id], expected: str) {
+    let got = h.snapshot(ids)
+    assert got == expected
+}
+
+/// Clear recorded shell counters between scenario phases.
+pub fn Harness.reset_shell_counters<Msg>(mut h: Harness<Msg>) {
+    h.shell = RecordingShell.new()
+}

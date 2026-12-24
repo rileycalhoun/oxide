@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Deterministic headless acceptance tests for Oxide terminal slice 1 using oxide.test and the
+/// pure Blood terminal stack (vt, ui.terminal, oxide.app).
+namespace terminal
+
+fn boot() -> (oxide.app.Runtime<TerminalApp, Msg>, oxide.test.Harness<Msg>) {
+    let w: f32 = 960.0
+    let h: f32 = 640.0
+    let rt: oxide.app.Runtime<TerminalApp, Msg> = oxide.app.Runtime.new(TerminalApp.new(w, h), w, h)
+    let harness = oxide.test.Harness.new<Msg>(512u64, w, h)
+    (move rt, move harness)
+}
+
+fn feed(mut rt: oxide.app.Runtime<TerminalApp, Msg>, pane: u64, text: str, now_ns: u64) {
+    let bytes = std.bytes.of_str(text)
+    rt.state.feed_bytes(pane, bytes.view_of(), now_ns)
+}
+
+fn row_text(rt: oxide.app.Runtime<TerminalApp, Msg>, pane: u64, row: u64) -> str {
+    rt.state.panes[pane].pane.term.row_text(row)
+}
+
+fn write_text(rt: oxide.app.Runtime<TerminalApp, Msg>) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64)
+    for w in rt.state.pending_writes.view_of() {
+        if w.pane == rt.state.active_pane_id() {
+            out.push_bytes(w.bytes.view_of())
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+test "oxide.test harness boots, focuses root, and reports element rects + snapshot" {
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    assert h.shell.presented > 0u64
+    assert rt.state.tabs.len() == 1u64 && rt.state.panes.len() == 1u64
+    let _ = h.dispatch(mut rt, Msg.FocusRoot)
+    let root = ui.Id.root().child("term_app")
+    assert h.has(root)
+    let r = h.expect_rect(root)
+    assert r.x == 0.0 && r.y == 0.0 && r.w == 960.0 && r.h == 640.0
+    assert ui.Scene.focused(h.scene) == root
+    let snap = h.snapshot([root])
+    assert snap.contains("vp 960000x640000")
+    assert snap.contains("focus ")
+    assert snap.len() > 24u64
+}
+
+test "terminal renders truecolor, wide CJK, and emoji graphemes in one frame snapshot" {
+    let (rt, h) = boot()
+    feed(mut rt, 0u64, "\x1b[38;2;12;34;56mred\x1b[0m \u{4e2d}\u{6587} \u{1f469}\u{200d}\u{1f469}\u{200d}\u{1f467}", 1_000_000u64)
+    let _ = h.step(mut rt)
+    let line = row_text(rt, 0u64, 0u64)
+    assert line.contains("red")
+    assert line.contains("\u{4e2d}\u{6587}")
+    assert line.contains("\u{1f469}")
+    let fg = rt.state.panes[0u64].pane.term.style_at(0u64, 0u64).fg()
+    assert fg == vt.Color.Rgb { r: 12u8, g: 34u8, b: 56u8 }
+}
+
+test "terminal resize, tabs, splits, focus navigation, and close" {
+    let (rt, h) = boot()
+    let _ = h.resize(mut rt, 640.0, 420.0)
+    assert rt.state.view_w == 640.0 && rt.state.view_h == 420.0
+    let size0 = rt.state.panes[0u64].pane.term.size()
+    assert size0.cols > 10u64 && size0.rows > 4u64
+
+    let _ = h.dispatch(mut rt, Msg.Execute(Action.SplitRight))
+    assert rt.state.tabs[0u64].pane_count() == 2u64 && rt.state.panes.len() == 2u64
+    let rects = rt.state.active_rects()
+    assert rects.len() == 2u64
+    assert rects[0u64].w < rects[1u64].x
+    let size1 = rt.state.panes[1u64].pane.term.size()
+    assert size1.cols > 1u64 && size1.rows > 1u64
+
+    let _ = h.dispatch(mut rt, Msg.Execute(Action.SplitDown))
+    assert rt.state.tabs[0u64].pane_count() == 3u64
+    let _ = h.dispatch(mut rt, Msg.Execute(Action.FocusLeft))
+    assert rt.state.tabs[0u64].active_pane == 0u64 || rt.state.tabs[0u64].active_pane == 1u64
+
+    let _ = h.dispatch(mut rt, Msg.Execute(Action.NewTab))
+    assert rt.state.tabs.len() == 2u64 && rt.state.panes.len() == 4u64
+    assert rt.state.active_tab_index == 1u64
+    let _ = h.dispatch(mut rt, Msg.Execute(Action.PrevTab))
+    assert rt.state.active_tab_index == 0u64
+    let _ = h.dispatch(mut rt, Msg.Execute(Action.SelectTab(1u64)))
+    assert rt.state.active_tab_index == 1u64
+    let _ = h.dispatch(mut rt, Msg.Execute(Action.ClosePane))
+    assert rt.state.tabs.len() == 1u64
+}
+
+test "keyboard input reaches focused root fixture and PTY bytes; IME commit and preedit work" {
+    let (rt, h) = boot()
+    let _ = h.dispatch(mut rt, Msg.FocusRoot)
+    let _ = h.key(mut rt, ui.KeyIn.Char { ch: 'a' }, ui.Mods {})
+    let _ = h.key(mut rt, ui.KeyIn.Enter, ui.Mods {})
+    let out = write_text(rt)
+    assert out.contains("a")
+    assert out.contains("\r")
+    let _ = h.text_input(mut rt, "\u{65e5}\u{672c}")
+    let out2 = write_text(rt)
+    assert out2.contains("\u{65e5}\u{672c}")
+    let _ = h.preedit(mut rt, "\u{3042}", 3u32)
+    assert rt.state.panes[0u64].pane.ime is ui.terminal.ImeState.Preedit { .. }
+}
+
+test "selection, copy, paste, and find route through app clipboard/search effects" {
+    let (rt, h) = boot()
+    let _ = h.dispatch(mut rt, Msg.FocusRoot)
+    feed(mut rt, 0u64, "hello world\r\nsecond line\r\n", 1_000_000u64)
+    let _ = h.step(mut rt)
+    // Drag across "hello" on row 0 (cell metrics: pad 10,8; cell 8.4x18; body y starts at 36).
+    let y = 36.0 + 8.0 + 9.0
+    let x0 = 10.0 + 2.0
+    let x1 = 10.0 + 4.0 * 8.4 + 3.0
+    let _ = h.down(mut rt, x0, y)
+    let _ = h.pointer_move(mut rt, x1, y)
+    let _ = h.up(mut rt, x1, y)
+    let _ = h.dispatch(mut rt, Msg.Execute(Action.CopySelection))
+    assert rt.host.clipboard == "hello"
+    // Paste reads the host clipboard and sends it to the active pane PTY.
+    rt.host.clipboard = "pasted"
+    let _ = h.dispatch(mut rt, Msg.Execute(Action.PasteClipboard))
+    let out = write_text(rt)
+    assert out.contains("pasted")
+    // Find opens via action and receives query text through PaneState's overlay input.
+    let _ = h.dispatch(mut rt, Msg.Execute(Action.Find))
+    assert rt.state.panes[0u64].pane.overlay is ui.terminal.Overlay.Find { .. }
+    let _ = h.text_input(mut rt, " world")
+    let found = match rt.state.panes[0u64].pane.overlay {
+        .Find(fb) => fb.query == "hello world" && fb.matches.len() > 0u64,
+        _ => false,
+    }
+    assert found
+    let _ = h.key(mut rt, ui.KeyIn.Escape, ui.Mods {})
+    assert rt.state.panes[0u64].pane.overlay is ui.terminal.Overlay.None
+}
+
+test "shell integration OSC 7, OSC 9;9, OSC 133 marks, and iTerm2 copy update app state" {
+    let (rt, h) = boot()
+    feed(mut rt, 0u64, "\x1b]133;A\x07$ ", 1_000_000u64)
+    feed(mut rt, 0u64, "\x1b]133;C\x07echo hi\x1b]133;D;0\x07\r\nhi\r\n", 2_000_000u64)
+    feed(mut rt, 0u64, "\x1b]7;file://localhost/tmp/oxide-test\x07", 3_000_000u64)
+    feed(mut rt, 0u64, "\x1b]9;9;/tmp/from-9-9\x07", 4_000_000u64)
+    feed(mut rt, 0u64, "\x1b]1337;Copy=:aGVsbG8=\x07", 5_000_000u64)
+    let _ = h.dispatch(mut rt, Msg.Noop)
+    assert rt.state.panes[0u64].pane.term.prompt_marks_len() >= 2u64
+    assert rt.state.panes[0u64].cwd.contains("from-9-9") || rt.state.panes[0u64].cwd.contains("oxide-test") || rt.state.panes[0u64].pane.published_cwd().contains("from-9-9")
+    assert rt.host.clipboard == "hello"
+    assert rt.host.title.contains("Oxide Terminal")
+}
+
+test "command palette filters commands, executes toggle theme, and settings/keybindings work" {
+    let (rt, h) = boot()
+    let _ = h.dispatch(mut rt, Msg.FocusRoot)
+    let _ = h.key(mut rt, ui.KeyIn.Char { ch: 'k' }, ui.Mods { cmd: true })
+    assert rt.state.palette_open
+    let _ = h.text_input(mut rt, "theme")
+    assert rt.state.palette_query == "theme"
+    let before = rt.state.config.dark
+    let _ = h.key(mut rt, ui.KeyIn.Enter, ui.Mods {})
+    assert rt.state.config.dark == !before
+    assert !rt.state.palette_open
+    let _ = h.dispatch(mut rt, Msg.OpenSettings)
+    assert rt.state.settings_open
+    let _ = h.dispatch(mut rt, Msg.Execute(Action.ToggleCopyOnSelect))
+    assert rt.state.config.copy_on_select
+    let _ = h.key(mut rt, ui.KeyIn.Escape, ui.Mods {})
+    assert !rt.state.settings_open
+
+    let cfg = TerminalConfig.parse("appearance=light\nfont_size=17\nscrollback=2500\ncopy_on_select=true\nbind.open_palette=cmd+;\n")
+    assert !cfg.dark && cfg.font_size == 17.0 && cfg.scrollback_lines == 2500u64 && cfg.copy_on_select
+    assert action_for(cfg, ui.KeyIn.Char { ch: ';' }, ui.Mods { cmd: true }) is .Some(.OpenPalette)
+    assert action_for(cfg, ui.KeyIn.Char { ch: 'f' }, ui.Mods { cmd: true }) is .Some(.Find)
+    let rendered = cfg.render()
+    let round = TerminalConfig.parse(rendered)
+    assert !round.dark && round.font_size == 17.0 && round.scrollback_lines == 2500u64 && round.copy_on_select
+    assert action_for(round, ui.KeyIn.Char { ch: ';' }, ui.Mods { cmd: true }) is .Some(.OpenPalette)
+}
+
+test "Kitty graphics decode through the Blood vt/ui.terminal stack (Sixel gap documented)" {
+    let (rt, h) = boot()
+    rt.state.panes[0u64].pane.term.pixel_size = .Some(vt.PixelSize { width: 320u32, height: 160u32 })
+    feed(mut rt, 0u64, "\x1b_Ga=T,f=32,s=1,v=1;ChQe/w==\x1b\\", 1_000_000u64)
+    assert rt.state.panes[0u64].pane.term.kitty_image_count() == 1u64
+    assert rt.state.panes[0u64].pane.term.kitty_placement_count() == 1u64
+    assert rt.state.panes[0u64].pane.has_pending_media_sync()
+    let _ = h.step(mut rt)
+    assert h.shell.presented > 0u64
+    // Pinned Blood v0.0.20 packages do not yet decode DEC Sixel DCS into the Kitty store
+    // (present on Blood dev HEAD); Sixel input must be tolerated without corrupting the pane.
+    feed(mut rt, 0u64, "\x1b[2;2H\x1bP0;1;0q#1;2;100;0;0#1@@\x1b\\", 2_000_000u64)
+    let _ = h.step(mut rt)
+    assert rt.state.panes[0u64].pane.term.kitty_image_count() == 1u64
+}
+
+test "headless runtime runs through ui.FakeShell without ui.WindowHost" {
+    let (rt, h) = boot()
+    let fake = ui.FakeShell {}
+    let _ = oxide.app.step(mut h.scene, mut rt, mut fake, ui.OutlineText {})
+    assert rt.state.tabs.len() == 1u64
+    let _ = h.step(mut rt)
+}
+
+test "interactive keybindings open palette and split panes" {
+    let (rt, h) = boot()
+    let _ = h.dispatch(mut rt, Msg.FocusRoot)
+    let _ = h.key(mut rt, ui.KeyIn.Char { ch: 'd' }, ui.Mods { cmd: true })
+    assert rt.state.tabs[0u64].pane_count() == 2u64
+    let _ = h.key(mut rt, ui.KeyIn.Char { ch: 'd' }, ui.Mods { cmd: true, shift: true })
+    assert rt.state.tabs[0u64].pane_count() == 3u64
+    let _ = h.key(mut rt, ui.KeyIn.Char { ch: 'k' }, ui.Mods { cmd: true })
+    assert rt.state.palette_open
+    let _ = h.key(mut rt, ui.KeyIn.Escape, ui.Mods {})
+    assert !rt.state.palette_open
+    let _ = h.key(mut rt, ui.KeyIn.Char { ch: ',' }, ui.Mods { cmd: true })
+    assert rt.state.settings_open
+}
+
+test "host clipboard effects expose deterministic write/paste handoff for native hosts" {
+    let host = oxide.app.Host.headless(320.0, 200.0)
+    assert !host.clipboard_write_pending()
+    host.copy_text("selected")
+    assert host.clipboard_write_pending() && host.clipboard == "selected"
+    let taken = host.take_clipboard_write()
+    assert taken is .Some("selected") && !host.clipboard_write_pending()
+    host.request_paste()
+    assert host.paste_requested()
+    host.set_clipboard("from native pasteboard")
+    assert host.clipboard == "from native pasteboard"
+}
