@@ -180,7 +180,7 @@ test "command palette filters commands, executes toggle theme, and settings/keyb
     assert action_for(round, ui.KeyIn.Char { ch: ';' }, ui.Mods { cmd: true }) is .Some(.OpenPalette)
 }
 
-test "Kitty graphics decode through the Blood vt/ui.terminal stack (Sixel gap documented)" {
+test "Kitty and DEC Sixel graphics decode through Blood vt/ui.terminal" {
     let (rt, h) = boot()
     rt.state.panes[0u64].pane.term.pixel_size = .Some(vt.PixelSize { width: 320u32, height: 160u32 })
     feed(mut rt, 0u64, "\x1b_Ga=T,f=32,s=1,v=1;ChQe/w==\x1b\\", 1_000_000u64)
@@ -189,11 +189,12 @@ test "Kitty graphics decode through the Blood vt/ui.terminal stack (Sixel gap do
     assert rt.state.panes[0u64].pane.has_pending_media_sync()
     let _ = h.step(mut rt)
     assert h.shell.presented > 0u64
-    // Pinned Blood v0.0.20 packages do not yet decode DEC Sixel DCS into the Kitty store
-    // (present on Blood dev HEAD); Sixel input must be tolerated without corrupting the pane.
+    // Pinned Blood v0.0.22 decodes DEC Sixel DCS into the Kitty graphics store.
     feed(mut rt, 0u64, "\x1b[2;2H\x1bP0;1;0q#1;2;100;0;0#1@@\x1b\\", 2_000_000u64)
+    assert rt.state.panes[0u64].pane.term.kitty_image_count() == 2u64
+    assert rt.state.panes[0u64].pane.has_pending_media_sync()
     let _ = h.step(mut rt)
-    assert rt.state.panes[0u64].pane.term.kitty_image_count() == 1u64
+    assert rt.state.panes[0u64].pane.term.kitty_image_count() == 2u64
 }
 
 test "headless runtime runs through ui.FakeShell without ui.WindowHost" {

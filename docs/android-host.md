@@ -17,9 +17,12 @@ NativeActivity host and a small JNI bridge. Kotlin is never used for terminal/ap
   forwarding composing/commit/delete/key operations to native via JNI.
 - hosts/android/android/host/oxide_jni_bridge.c — JNI array/string lifting and event injection into
   Blood's Android host ABI; no app logic.
-- hosts/android/android/host/native_activity.c + siblings — vendored Blood v0.0.20 C23 Android
-  host (surface/ANativeWindow lifetime, AInputQueue, Choreographer, Vulkan renderer/text atlas),
-  with three appended C helpers for the Kotlin JNI bridge. See hosts/android/VENDORED.md.
+- hosts/android/android/host/native_activity.c + siblings — vendored Blood v0.0.22 C23 Android
+  host (surface/ANativeWindow lifetime, AInputQueue, Choreographer, Vulkan renderer/text atlas,
+  fonts/images host hooks), with appended C helpers for the Kotlin JNI bridge. See
+  hosts/android/VENDORED.md.
+- hosts/android/ui_icons.h + other ui host ABI headers — vendored Blood v0.0.22 headers used by
+  the C host.
 - hosts/android/main.blood — Blood Android entry: exports blood_android_open/close/event/snapshot,
   routes into ui.android.Surface with oxide.app Runtime, pumps local PTY I/O, syncs config
   snapshots, exports ANativeActivity_onCreate shim and JNI wrapper symbols.
@@ -53,8 +56,9 @@ Blood C23 NativeActivity host (vendored) -> Vulkan/ANativeWindow
   runtime Host write/paste handoff, and APK verification confirms the exported JNI symbols and dex
   methods exist.
 - Accessibility basics: window decor content description and JNI-bridged announcements to the
-  Kotlin decor view; full Android accessibility node projection is a known gap in Blood's
-  ui.android C host stub.
+  Kotlin decor view; full Android accessibility node projection is a known gap in the
+  NativeActivity C host stub. Blood v0.0.22 also adds an optional Java BloodView/accessibility
+  path, which this slice does not yet adopt.
 - IME: the focus View supplies an InputConnection that forwards composing/preedit/commit/delete/key
   operations through the JNI bridge; soft keyboard is requested with REQ_WANTS_KEYBOARD. These
   paths compile and are packaged in the APK but remain unverified on a physical arm64 device.

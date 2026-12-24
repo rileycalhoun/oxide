@@ -33,8 +33,9 @@ SOFTWARE.
 Vendored Blood Android host and pty.c
 -------------------------------------
 Files under hosts/android/android/ (AndroidApp.h, host/*, except oxide_jni_bridge.c) and
-hosts/android/{ui_host_abi.h,ui_host_abi_gen.h,ui_clips.h,mac/ui_types.h} are copied from Blood
-v0.0.20 (https://github.com/anomalyco/blood), Copyright (c) 2026 Anomaly, licensed under the MIT
+hosts/android/{ui_host_abi.h,ui_host_abi_gen.h,ui_clips.h,ui_icons.h,mac/ui_types.h} are copied
+from Blood v0.0.22 (https://github.com/anomalyco/blood, commit
+0d07ddcf89721ce27cff19f8a346029fc0f28937), Copyright (c) 2026 Anomaly, licensed under the MIT
 License (same license text as above). See hosts/android/VENDORED.md for the local modification list.
 
 Kotlin standard library (Android APK)

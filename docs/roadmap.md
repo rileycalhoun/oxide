@@ -20,7 +20,7 @@ for Android and macOS.
 ## Slice 1 verified on this host
 
 - blood check on packages, terminal app, Android Blood entry, and Blood tool
-- blood test apps/terminal: 10 deterministic tests passing headlessly
+- blood test apps/terminal: 11 deterministic tests passing headlessly
 - Android APK built and signed at build/android/oxide-terminal-debug.apk (arm64-v8a, API 28+)
 - Android cdylib exports ANativeActivity_onCreate, Blood android ABI entries, and Kotlin JNI hooks
 
@@ -30,7 +30,7 @@ for Android and macOS.
   launch/IME/touch on-device and Android-side test execution have not been observed here.
 - macOS .app packaging cannot run on Linux (needs macOS/AppKit/Metal host toolchain); the Blood CLI
   command and Info.plist bundle layout are implemented for execution on macOS.
-- Pinned Blood v0.0.20 package blockers and upstream notes are listed in
+- Pinned Blood v0.0.22 package blockers and upstream notes are listed in
   [Terminal slice 1](terminal.html) and [Building](building.html).
 
 ## Not planned for slice 1

@@ -9,8 +9,9 @@ All project tooling is driven by the Blood-written CLI in tools/oxide/main.blood
 
 ## Prerequisites
 
-- Blood 0.0.20 compiler. Set BLOOD_CC to a host C compiler/wrapper able to link Blood
-  native test binaries (for example a clang wrapper).
+- Blood 0.0.22 compiler (pinned by workspace.blood; `blood toolchain install 0.0.22`
+  downloads it). Set BLOOD_CC to a host C compiler/wrapper able to link Blood native test
+  binaries (for example a clang wrapper).
 - Android builds: ANDROID_HOME/ANDROID_SDK_ROOT with build-tools (37.0.0 or set
   ANDROID_BUILD_TOOLS), platforms/android-36 (or ANDROID_JAR), NDK 28.x (ANDROID_NDK_HOME),
   JDK 25 (JAVA_HOME), and Kotlin compiler 2.2.x + kotlin-stdlib jar.
@@ -37,7 +38,7 @@ blood test apps/terminal
 ./build/oxide test
 ~~~
 
-Expected: 10 terminal tests pass (headless, native engine), commands/checks pass.
+Expected: 11 terminal tests pass (headless, native engine), commands/checks pass.
 
 ## Android APK
 

@@ -21,7 +21,7 @@ in a state another engineer can pick up without archaeology.
   `./build/oxide build-android` / `build-mac`. Keep README/docs/roadmap current
   when behavior, APIs, commands, or gaps change.
 - For Android work, `../blood-android-app` is the reference proving-ground app;
-  slice 1 vendors Blood v0.0.20 Android host files under `hosts/android/` per
+  slice 1 vendors Blood v0.0.22 Android host files under `hosts/android/` per
   `pkg/ui/android/README.md` and records local glue in `hosts/android/VENDORED.md`.
   Push missing Blood capabilities upstream instead of forking terminal core.
 

@@ -87,23 +87,21 @@ toggle_cursor_blink, cycle_scrollback, quit).
 
 ## Upstream Blood gaps recorded for this slice
 
-Pinned Blood release packages (v0.0.20, package.lock commit aca318dd3399d2e5fd63f1c4ac201eb34419c615):
+Pinned Blood release packages (v0.0.22, package.lock commit 0d07ddcf89721ce27cff19f8a346029fc0f28937):
 
-1. **Standard OSC 52 is not parsed.** pkg/vt v0.0.20 explicitly leaves OSC 52 pass-through (see
+1. **Standard OSC 52 is not parsed.** pkg/vt v0.0.22 still leaves OSC 52 pass-through (see
    pkg/vt/protocol_wiring_tests.blood note "Unhandled OSC 52 ... left for PR #7884"). The app still
    supports iTerm2 OSC 1337 Copy and Kitty 5522 extended clipboard events when forwarded; standard
    OSC 52 copy/paste requires an upstream pkg/vt parser/event (preferred upstream fix, not forked in
    Oxide).
-2. **DEC Sixel decoding is absent in v0.0.20 packages.** Blood dev HEAD 738ef2e has
-   pkg/vt/protocol/sixel.blood and DCS-to-Kitty-store decoding; the pinned v0.0.20 release cache
-   does not, so Sixel bytes are tolerated safely but produce no placement. Kitty direct graphics
-   smoke passes. Upgrading the Blood pin picks up Sixel without Oxide changes.
-3. **Terminal pane serialization/persistence.** PaneState does not expose a scrollback/screen
+2. **Terminal pane serialization/persistence.** PaneState does not expose a scrollback/screen
    serializer; Android snapshot persistence saves terminal config only (theme/font/scrollback/
    toggles), not live pane contents.
-4. **Android host gaps:** clipboard writes/reads are wired through the runtime Host effects ->
+3. **Android host gaps:** clipboard writes/reads are wired through the runtime Host effects ->
    C bridge (oxide_android_clipboard_write/read) -> Kotlin host ClipboardManager helpers, and
-   accessibility announcements go through the JNI bridge to the Kotlin decor view. Full Android
-   accessibility node projection from ui.android remains a Blood C-host gap (stub), and device
-   execution of clipboard/IME/a11y/soft-keyboard paths is still unverified in this environment
-   (no arm64 device/KVM; see docs/android-host.md).
+   accessibility announcements go through the JNI bridge to the Kotlin decor view. The vendored
+   Blood v0.0.22 Android C host now includes additions such as font/image host hooks and an
+   optional BloodView Java path, but this slice keeps its Kotlin NativeActivity host; full Android
+   accessibility node projection from ui.android remains a stub in that NativeActivity path, and
+   device execution of clipboard/IME/a11y/soft-keyboard paths is still unverified in this
+   environment (no arm64 device/KVM; see docs/android-host.md).
