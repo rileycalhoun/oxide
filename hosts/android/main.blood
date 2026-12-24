@@ -141,13 +141,13 @@ pub fn android_event(
         state.left = a.to_f32() / 16.0
         state.top = b.to_f32() / 16.0
         apply_insets(mut state)
-        return ui.android.REQ_WANTS_FRAME
+        return ui.android.REQ_WANTS_FRAME | ui.android.REQ_WANTS_KEYBOARD
     }
     if kind == 202u32 {
         state.right = a.to_f32() / 16.0
         state.bottom = b.to_f32() / 16.0
         apply_insets(mut state)
-        return ui.android.REQ_WANTS_FRAME
+        return ui.android.REQ_WANTS_FRAME | ui.android.REQ_WANTS_KEYBOARD
     }
     let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
     let win = state.surface.inner.window
