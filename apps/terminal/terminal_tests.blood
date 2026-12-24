@@ -180,6 +180,36 @@ test "command palette filters commands, executes toggle theme, and settings/keyb
     assert action_for(round, ui.KeyIn.Char { ch: ';' }, ui.Mods { cmd: true }) is .Some(.OpenPalette)
 }
 
+test "narrow mobile layout keeps overlays and tab controls on screen" {
+    let w: f32 = 390.0
+    let h: f32 = 760.0
+    let rt: oxide.app.Runtime<TerminalApp, Msg> = oxide.app.Runtime.new(TerminalApp.new(w, h), w, h)
+    let hh = oxide.test.Harness.new<Msg>(512u64, w, h)
+    let _ = hh.step(mut rt)
+    let root = ui.Id.root().child("term_app")
+    let _ = hh.dispatch(mut rt, Msg.Execute(Action.NewTab))
+    let _ = hh.dispatch(mut rt, Msg.Execute(Action.NewTab))
+    let _ = hh.dispatch(mut rt, Msg.OpenPalette)
+    let palette = hh.expect_rect(root.child("palette_overlay").child("palette_card"))
+    assert palette.x >= 0.0 && palette.y >= 0.0
+    assert palette.x + palette.w <= w && palette.y + palette.h <= h
+    let _ = hh.dispatch(mut rt, Msg.CloseOverlay)
+    let _ = hh.dispatch(mut rt, Msg.OpenSettings)
+    let settings = hh.expect_rect(root.child("settings_overlay").child("settings_card"))
+    assert settings.x >= 0.0 && settings.y >= 0.0
+    assert settings.x + settings.w <= w && settings.y + settings.h <= h
+    let _ = hh.dispatch(mut rt, Msg.CloseOverlay)
+    let tabbar = root.child("term_content").child("term_tabbar")
+    let settings_btn = hh.expect_rect(tabbar.child("tab_settings"))
+    assert settings_btn.x >= 0.0 && settings_btn.x + settings_btn.w <= w
+
+    let _ = hh.resize(mut rt, 760.0, 360.0)
+    let _ = hh.dispatch(mut rt, Msg.OpenPalette)
+    let wide_palette = hh.expect_rect(root.child("palette_overlay").child("palette_card"))
+    assert wide_palette.x >= 0.0 && wide_palette.y >= 0.0
+    assert wide_palette.x + wide_palette.w <= 760.0 && wide_palette.y + wide_palette.h <= 360.0
+  }
+
 test "Kitty and DEC Sixel graphics decode through Blood vt/ui.terminal" {
     let (rt, h) = boot()
     rt.state.panes[0u64].pane.term.pixel_size = .Some(vt.PixelSize { width: 320u32, height: 160u32 })

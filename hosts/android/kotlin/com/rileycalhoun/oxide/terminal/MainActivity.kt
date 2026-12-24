@@ -57,11 +57,27 @@ class MainActivity : NativeActivity() {
         decor.requestApplyInsets()
     }
 
+    private fun requestKeyboard() {
+        val view = inputView ?: return
+        view.requestFocus()
+        view.post {
+            val target = inputView ?: return@post
+            if (!target.isFocused || !window.decorView.hasWindowFocus()) return@post
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
+            imm.showSoftInput(target, 0)
+        }
+    }
+
     override fun onResume() {
         super.onResume()
-        inputView?.requestFocus()
+        requestKeyboard()
         window.decorView.requestApplyInsets()
         nativeA11yAnnounce("Oxide Terminal ready")
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) requestKeyboard()
     }
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {

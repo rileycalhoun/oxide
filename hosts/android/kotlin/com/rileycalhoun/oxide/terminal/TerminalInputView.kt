@@ -21,6 +21,12 @@ class TerminalInputView(context: Context) : View(context) {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
     }
 
+    override fun onCheckIsTextEditor(): Boolean = true
+
+    // The native host requests the IME on the DecorView; treat that request as coming from
+    // our focused editor View so InputMethodManager accepts it as served.
+    override fun checkInputConnectionProxy(view: View?): Boolean = true
+
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
         val activity = context as? MainActivity
         outAttrs.inputType = EditorInfo.TYPE_CLASS_TEXT or

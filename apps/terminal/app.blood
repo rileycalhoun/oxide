@@ -1084,7 +1084,7 @@ fn draw_tabbar(s: TerminalApp, mut v: ui.View<Msg>, theme: ui.terminal.Theme, wi
             let fg = to_color_a(theme.fg, if active { 1.0 } else { 0.62 })
             let st = button_style(mut v, bg, fg, 12.0, active)
             let label = key_u64("", ti + 1u64)
-            let txt = std.text.concat(std.text.concat(label, ": "), tab.title)
+            let txt = if active { std.text.concat(std.text.concat(label, ": "), tab.title) } else { label }
             v.button_box(key_u64("tab_", tab.id), txt, .Hug, .Fixed { pt: 26.0 }, st, Msg.TabSelect(tab.id))
         }
         v.spacer("tab_spacer", .Fill, .Hug)
@@ -1151,7 +1151,12 @@ fn draw_palette(s: TerminalApp, theme: ui.terminal.Theme, dark: bool, mut v: ui.
         bg: .Some(backdrop),
         overlay: true,
         blocks_input: false,
-        pad: ui.Insets.all(16.0),
+        pad: ui.Insets {
+            left: 16.0 + s.inset_left,
+            top: 16.0 + s.inset_top,
+            right: 16.0 + s.inset_right,
+            bottom: 16.0 + s.inset_bottom,
+        },
     })
     let card_bg_s = blend(theme.bg, theme.fg, if dark { 0.07 } else { 0.04 })
     let card_bg = to_color(card_bg_s)
@@ -1174,8 +1179,10 @@ fn draw_palette(s: TerminalApp, theme: ui.terminal.Theme, dark: bool, mut v: ui.
     }) { mut v =>
         v.col("palette_card", ui.Box {
             style: card_st,
-            w: .Fixed { pt: 540.0 },
-            h: .Fixed { pt: 430.0 },
+            w: .Fill,
+            h: .Fill,
+            max_w: 540.0,
+            max_h: 430.0,
             gap: 8.0,
         }) { mut v =>
             let title_st = text_ui_style(mut v, theme, dark, 12.0, true, 0.72)
@@ -1198,17 +1205,19 @@ fn draw_palette(s: TerminalApp, theme: ui.terminal.Theme, dark: bool, mut v: ui.
                 v.text("palette_empty", "No matching commands", empty_st)
             } else {
                 let limit = if items.len() > 10u64 { 10u64 } else { items.len() }
-                for i in 0..limit {
-                    let item = items[i]
-                    let selected = i == s.palette_selected
-                    let row_bg_s = if selected { blend(card_bg_s, theme.selection_bg, 0.7) } else { blend(card_bg_s, theme.bg, 0.35) }
-                    let row_bg = to_color(row_bg_s)
-                    let fg = to_color_a(theme.fg, if selected { 1.0 } else { 0.86 })
-                    let rst = button_style(mut v, row_bg, fg, 12.5, selected)
-                    let label = if item.hint.len() > 0u64 {
-                        std.text.concat(std.text.concat(item.title, "    "), item.hint)
-                    } else { item.title.clone() }
-                    v.button_box(key_u64("pal_item_", i), label, .Fill, .Fixed { pt: 29.0 }, rst, Msg.Execute(item.action))
+                v.scroll("palette_list", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+                    for i in 0..limit {
+                        let item = items[i]
+                        let selected = i == s.palette_selected
+                        let row_bg_s = if selected { blend(card_bg_s, theme.selection_bg, 0.7) } else { blend(card_bg_s, theme.bg, 0.35) }
+                        let row_bg = to_color(row_bg_s)
+                        let fg = to_color_a(theme.fg, if selected { 1.0 } else { 0.86 })
+                        let rst = button_style(mut v, row_bg, fg, 12.5, selected)
+                        let label = if item.hint.len() > 0u64 {
+                            std.text.concat(std.text.concat(item.title, "    "), item.hint)
+                        } else { item.title.clone() }
+                        v.button_box(key_u64("pal_item_", i), label, .Fill, .Fixed { pt: 29.0 }, rst, Msg.Execute(item.action))
+                    }
                 }
             }
         }
@@ -1221,7 +1230,12 @@ fn draw_settings(s: TerminalApp, theme: ui.terminal.Theme, dark: bool, mut v: ui
         bg: .Some(backdrop),
         overlay: true,
         blocks_input: false,
-        pad: ui.Insets.all(16.0),
+        pad: ui.Insets {
+            left: 16.0 + s.inset_left,
+            top: 16.0 + s.inset_top,
+            right: 16.0 + s.inset_right,
+            bottom: 16.0 + s.inset_bottom,
+        },
     })
     let card_bg_s = blend(theme.bg, theme.fg, if dark { 0.07 } else { 0.04 })
     let card_bg = to_color(card_bg_s)
@@ -1243,10 +1257,13 @@ fn draw_settings(s: TerminalApp, theme: ui.terminal.Theme, dark: bool, mut v: ui
     }) { mut v =>
         v.col("settings_card", ui.Box {
             style: card_st,
-            w: .Fixed { pt: 520.0 },
-            h: .Fixed { pt: 410.0 },
+            w: .Fill,
+            h: .Fill,
+            max_w: 520.0,
+            max_h: 410.0,
             gap: 9.0,
         }) { mut v =>
+            v.scroll("settings_scroll", ui.Box { w: .Fill, h: .Fill, gap: 9.0 }) { mut v =>
             let head = text_ui_style(mut v, theme, dark, 15.0, true, 1.0)
             v.text("settings_title", "Settings", head)
             let muted = text_ui_style(mut v, theme, dark, 12.0, false, 0.62)
@@ -1278,6 +1295,7 @@ fn draw_settings(s: TerminalApp, theme: ui.terminal.Theme, dark: bool, mut v: ui
             v.spacer("set_spacer", .Fill, .Fill)
             let close_st = button_style(mut v, to_color(blend(card_bg_s, theme.selection_bg, 0.55)), to_color(theme.fg), 12.5, true)
             v.button_box("set_close", "Close  (Esc)", .Hug, .Fixed { pt: 28.0 }, close_st, Msg.CloseOverlay)
+            }
         }
     }
 }

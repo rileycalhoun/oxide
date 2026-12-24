@@ -20,7 +20,7 @@ for Android and macOS.
 ## Slice 1 verified on this host
 
 - blood check on packages, terminal app, Android Blood entry, and Blood tool
-- blood test apps/terminal: 11 deterministic tests passing headlessly
+- blood test apps/terminal: 12 deterministic tests passing headlessly
 - Android APK built and signed at build/android/oxide-terminal-debug.apk (arm64-v8a, API 28+)
 - Android cdylib exports ANativeActivity_onCreate, Blood android ABI entries, and Kotlin JNI hooks
 
