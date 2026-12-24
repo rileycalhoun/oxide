@@ -20,6 +20,8 @@ pub enum Msg {
     TabSelect(u64)
     OpenPalette
     OpenSettings
+    ToggleOverflow
+    ClearPalette
     CloseOverlay
     Execute(Action)
     FontStep(i8)
@@ -66,8 +68,10 @@ pub struct TerminalApp {
     pub inset_bottom: f32
     pub palette_open: bool
     pub palette_query: str
+    pub palette_preedit: str
     pub palette_selected: u64
     pub settings_open: bool
+    pub overflow_open: bool
     pub now_ns: u64
     pub platform: ui.terminal.HostPlatform
     pub pending_writes: Vec<PaneWrite>
@@ -119,8 +123,10 @@ pub fn TerminalApp.new(width: f32, height: f32) -> TerminalApp {
         inset_bottom: 0.0,
         palette_open: false,
         palette_query: "",
+        palette_preedit: "",
         palette_selected: 0u64,
         settings_open: false,
+        overflow_open: false,
         now_ns: 0u64,
         platform,
         pending_writes: Vec.with_capacity<PaneWrite>(8u64),
@@ -133,7 +139,7 @@ pub fn TerminalApp.new(width: f32, height: f32) -> TerminalApp {
         shutting_down: false,
         scroll_accum: 0.0,
         metrics: ui.terminal.CellMetrics.default_mono(),
-        metrics_font_size: 13.0,
+        metrics_font_size: 15.0,
         metrics_scale: 1.0,
         last_password_check_ns: 0u64,
         last_ime_rect: ui.Rect.zero(),
@@ -379,7 +385,7 @@ fn sync_pane_focus(mut app: TerminalApp) {
             // Only active tab's pane is focused.
             want = true
         }
-        if app.palette_open || app.settings_open { want = false }
+        if app.palette_open || app.settings_open || app.overflow_open { want = false }
         if app.panes[pid].pane.focused != want {
             send_pane_input(mut app, pid, .Focus(want))
         }
@@ -531,13 +537,17 @@ pub fn TerminalApp.handle_action(mut app: TerminalApp, action: Action) {
         .OpenPalette => {
             app.palette_open = true
             app.settings_open = false
+            app.overflow_open = false
             app.palette_query = ""
+            app.palette_preedit = ""
             app.palette_selected = 0u64
             sync_pane_focus(mut app)
         }
         .OpenSettings => {
             app.settings_open = true
             app.palette_open = false
+            app.overflow_open = false
+            app.palette_preedit = ""
             sync_pane_focus(mut app)
         }
         .Find => {
@@ -571,7 +581,7 @@ pub fn TerminalApp.handle_action(mut app: TerminalApp, action: Action) {
             app.config_dirty = true
         }
         .FontReset => {
-            app.config.font_size = 13.0
+            app.config.font_size = 15.0
             app.config_dirty = true
         }
         .ToggleShellIntegration => {
@@ -624,18 +634,26 @@ fn pop_last_scalar(s: str) -> str {
 
 fn palette_key(mut app: TerminalApp, key: ui.KeyIn, mods: ui.Mods) -> bool {
     match key {
-        .Escape => { app.palette_open = false; true }
+        .Escape => {
+            app.palette_open = false
+            app.palette_preedit = ""
+            sync_pane_focus(mut app)
+            true
+        }
         .Enter => {
             let items = palette_filtered(app.palette_query)
             if items.len() > 0u64 {
                 let idx = if app.palette_selected >= items.len() { items.len() - 1u64 } else { app.palette_selected }
                 let act = items[idx].action
                 app.palette_open = false
+                app.palette_preedit = ""
                 app.handle_action(act)
+                if !app.settings_open { sync_pane_focus(mut app) }
             }
             true
         }
         .Backspace => {
+            app.palette_preedit = ""
             app.palette_query = pop_last_scalar(app.palette_query)
             app.palette_selected = 0u64
             true
@@ -650,12 +668,14 @@ fn palette_key(mut app: TerminalApp, key: ui.KeyIn, mods: ui.Mods) -> bool {
             true
         }
         .Space => {
+            app.palette_preedit = ""
             app.palette_query.push(" ")
             app.palette_selected = 0u64
             true
         }
         .Char { ch } => {
             if !mods.cmd && !mods.ctrl && !mods.opt && ch >= 32u32 && ch != 127u32 {
+                app.palette_preedit = ""
                 app.palette_query.push(std.text.from_scalar(ch))
                 app.palette_selected = 0u64
             }
@@ -669,6 +689,7 @@ fn settings_text_input(mut app: TerminalApp, text: str) {}
 
 fn process_palette_text(mut app: TerminalApp, text: str) {
     if !app.palette_open { return }
+    app.palette_preedit = ""
     for cp in text.chars() {
         if cp >= 32u32 && cp != 127u32 {
             app.palette_query.push(std.text.from_scalar(cp))
@@ -681,6 +702,14 @@ fn handle_root_key(mut app: TerminalApp, key: ui.KeyIn, mods: ui.Mods, repeat: b
     let _ = repeat
     if app.palette_open {
         return palette_key(mut app, key, mods)
+    }
+    if app.overflow_open {
+        if key is .Escape {
+            app.overflow_open = false
+            sync_pane_focus(mut app)
+            return true
+        }
+        return true
     }
     if app.settings_open {
         if key is .Escape {
@@ -734,16 +763,21 @@ impl oxide.app.App<Msg> for TerminalApp {
             }
             .Text { text } => {
                 if s.palette_open {
+                    s.palette_preedit = ""
                     process_palette_text(mut s, text)
                 } else if s.settings_open {
                     settings_text_input(mut s, text)
+                } else if s.overflow_open {
+                    // overflow menu ignores text
                 } else {
                     let pid = s.active_pane_id()
                     send_pane_input(mut s, pid, .Commit { text: text.clone(), composed: false, repeat: false })
                 }
             }
             .Composing { text, caret } => {
-                if !s.palette_open && !s.settings_open {
+                if s.palette_open {
+                    s.palette_preedit = text.clone()
+                } else if !s.settings_open && !s.overflow_open {
                     let pid = s.active_pane_id()
                     send_pane_input(mut s, pid, .Preedit { text: text.clone(), cursor: caret })
                 }
@@ -814,14 +848,33 @@ impl oxide.app.App<Msg> for TerminalApp {
                 s.handle_action(.OpenSettings)
                 cmds.focus(root_focus_id())
             }
+            .ToggleOverflow => {
+                s.overflow_open = !s.overflow_open
+                if s.overflow_open {
+                    s.palette_open = false
+                    s.settings_open = false
+                }
+                sync_pane_focus(mut s)
+                cmds.focus(root_focus_id())
+            }
+            .ClearPalette => {
+                s.palette_query = ""
+                s.palette_preedit = ""
+                s.palette_selected = 0u64
+                cmds.focus(root_focus_id())
+            }
             .CloseOverlay => {
                 s.palette_open = false
+                s.palette_preedit = ""
                 s.settings_open = false
+                s.overflow_open = false
                 sync_pane_focus(mut s)
                 cmds.focus(root_focus_id())
             }
             .Execute(act) => {
                 s.palette_open = false
+                s.palette_preedit = ""
+                s.overflow_open = false
                 s.handle_action(act)
                 let keep_settings = s.settings_open
                 if !keep_settings { sync_pane_focus(mut s) }
@@ -855,8 +908,9 @@ impl oxide.app.App<Msg> for TerminalApp {
             }
             .Clipboard { text } => {
                 if s.palette_open {
+                    s.palette_preedit = ""
                     process_palette_text(mut s, text)
-                } else if !s.settings_open {
+                } else if !s.settings_open && !s.overflow_open {
                     let pid = s.active_pane_id()
                     send_pane_input(mut s, pid, .Paste(text.clone()))
                 }
@@ -914,7 +968,7 @@ fn update_ime_cursor(mut app: TerminalApp, mut host: oxide.app.Host) {
         }
         return
     }
-    if app.settings_open {
+    if app.settings_open || app.overflow_open {
         if app.last_ime_active {
             app.last_ime_active = false
             host.clear_ime_cursor()
@@ -1058,14 +1112,14 @@ fn button_style(mut v: ui.View<Msg>, bg: ui.Color, fg: ui.Color, size: f32, bold
 }
 
 fn draw_tabbar(s: TerminalApp, mut v: ui.View<Msg>, theme: ui.terminal.Theme, width: f32) {
-    let bar_bg_s = blend(theme.ansi[0u64], theme.bg, 0.35)
+    let bar_bg_s = blend(theme.ansi[0u64], theme.bg, 0.4)
     let bar_bg = to_color(bar_bg_s)
     let border = to_color_a(theme.fg, 0.12)
     let bar_st = v.style(ui.Style {
         bg: .Some(bar_bg),
         border_w: 1.0,
         border: .Some(border),
-        pad: ui.Insets { left: 8.0, top: 5.0, right: 8.0, bottom: 0.0 },
+        pad: ui.Insets { left: 6.0, top: 4.0, right: 6.0, bottom: 4.0 },
         clip_children: true,
     })
     let _ = width
@@ -1079,21 +1133,21 @@ fn draw_tabbar(s: TerminalApp, mut v: ui.View<Msg>, theme: ui.terminal.Theme, wi
         for ti in 0..s.tabs.len() {
             let tab = s.tabs[ti]
             let active = ti == s.active_tab_index
-            let bg_s = if active { blend(theme.bg, theme.selection_bg, 0.35) } else { blend(bar_bg_s, theme.bg, 0.25) }
+            let bg_s = if active { blend(theme.bg, theme.selection_bg, 0.42) } else { blend(bar_bg_s, theme.bg, 0.20) }
             let bg = to_color(bg_s)
-            let fg = to_color_a(theme.fg, if active { 1.0 } else { 0.62 })
-            let st = button_style(mut v, bg, fg, 12.0, active)
+            let fg = to_color_a(theme.fg, if active { 1.0 } else { 0.66 })
+            let st = button_style(mut v, bg, fg, 13.0, active)
             let label = key_u64("", ti + 1u64)
             let txt = if active { std.text.concat(std.text.concat(label, ": "), tab.title) } else { label }
-            v.button_box(key_u64("tab_", tab.id), txt, .Hug, .Fixed { pt: 26.0 }, st, Msg.TabSelect(tab.id))
+            v.button_box(key_u64("tab_", tab.id), txt, .Hug, .Fixed { pt: 48.0 }, st, Msg.TabSelect(tab.id))
         }
         v.spacer("tab_spacer", .Fill, .Hug)
         let ctrl_bg = to_color(blend(bar_bg_s, theme.fg, 0.10))
-        let ctrl_fg = to_color_a(theme.fg, 0.85)
-        let st1 = button_style(mut v, ctrl_bg, ctrl_fg, 12.0, false)
-        v.button_box("tab_new", "+", .Fixed { pt: 30.0 }, .Fixed { pt: 26.0 }, st1, Msg.Execute(Action.NewTab))
-        v.button_box("tab_palette", "Commands", .Hug, .Fixed { pt: 26.0 }, st1, Msg.OpenPalette)
-        v.button_box("tab_settings", "Settings", .Hug, .Fixed { pt: 26.0 }, st1, Msg.OpenSettings)
+        let ctrl_fg = to_color_a(theme.fg, 0.88)
+        let st1 = button_style(mut v, ctrl_bg, ctrl_fg, 13.0, false)
+        v.button_box("tab_new", "+", .Fixed { pt: 48.0 }, .Fixed { pt: 48.0 }, st1, Msg.Execute(Action.NewTab))
+        v.button_box("tab_palette", "Commands", .Hug, .Fixed { pt: 48.0 }, st1, Msg.OpenPalette)
+        v.button_box("tab_more", "More", .Hug, .Fixed { pt: 48.0 }, st1, Msg.ToggleOverflow)
     }
 }
 
@@ -1146,80 +1200,172 @@ fn draw_node(s: TerminalApp, tab: Tab, idx: u64, w: f32, h: f32, divider: ui.Sty
 }
 
 fn draw_palette(s: TerminalApp, theme: ui.terminal.Theme, dark: bool, mut v: ui.View<Msg>) {
-    let backdrop = ui.Color.srgb(0u8, 0u8, 0u8, if dark { 0.50 } else { 0.28 })
+    let vp = v.vp()
     let overlay_st = v.style(ui.Style {
-        bg: .Some(backdrop),
+        bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, if dark { 0.55 } else { 0.32 })),
         overlay: true,
         blocks_input: false,
         pad: ui.Insets {
-            left: 16.0 + s.inset_left,
-            top: 16.0 + s.inset_top,
-            right: 16.0 + s.inset_right,
-            bottom: 16.0 + s.inset_bottom,
+            left: 12.0 + s.inset_left,
+            top: 12.0 + s.inset_top,
+            right: 12.0 + s.inset_right,
+            bottom: 12.0 + s.inset_bottom,
         },
     })
-    let card_bg_s = blend(theme.bg, theme.fg, if dark { 0.07 } else { 0.04 })
+    let card_bg_s = blend(theme.bg, theme.fg, if dark { 0.08 } else { 0.04 })
     let card_bg = to_color(card_bg_s)
-    let border = to_color_a(theme.fg, 0.22)
+    let border = to_color_a(theme.fg, 0.24)
     let card_st = v.style(ui.Style {
         bg: .Some(card_bg),
         border: .Some(border),
         border_w: 1.0,
-        radius: 14.0,
-        pad: ui.Insets.all(16.0),
+        radius: 18.0,
+        pad: ui.Insets { left: 14.0, top: 10.0, right: 14.0, bottom: 12.0 },
         overlay: true,
+        clip_children: true,
     })
+    let handle_st = v.style(ui.Style { bg: .Some(to_color_a(theme.fg, 0.28)), radius: 2.0 })
+    let title_st = text_ui_style(mut v, theme, dark, 16.0, true, 1.0)
+    let muted = text_ui_style(mut v, theme, dark, 11.5, false, 0.58)
+    let small_btn = button_style(mut v, to_color(blend(card_bg_s, theme.bg, 0.45)), to_color_a(theme.fg, 0.9), 12.5, false)
+    let qbg = to_color(blend(card_bg_s, theme.bg, 0.65))
+    let qst = v.style(ui.Style {
+        bg: .Some(qbg),
+        border: .Some(border),
+        border_w: 1.0,
+        radius: 10.0,
+        pad: ui.Insets.xy(12.0, 8.0),
+        color: .Some(to_color(theme.fg)),
+        font: ui.Font { scale: 1.0, face: ui.FACE_MONO, size_pt: 15.0, explicit_face: true },
+    })
+
+    let avail_h = vp.h - s.inset_top - s.inset_bottom - 24.0
+    let cap_h = if avail_h > 520.0 { 520.0 } else if avail_h > 180.0 { avail_h } else { 180.0 }
+    let fit_rows = if cap_h > 210.0 { ((cap_h - 160.0) / 50.0).to_u64() } else { 2u64 }
+    let max_rows = if fit_rows < 2u64 { 2u64 } else if fit_rows > 7u64 { 7u64 } else { fit_rows }
+
+    let qeff = std.text.concat(s.palette_query, s.palette_preedit)
+    let qlabel = std.text.concat("Search: ", std.text.concat(qeff, "\u{258F}"))
+    let items = palette_filtered(qeff)
+
     v.col("palette_overlay", ui.Box {
         style: overlay_st,
         w: .Fill,
         h: .Fill,
         align: .Center,
-        justify: .Start,
+        justify: .End,
         gap: 0.0,
     }) { mut v =>
         v.col("palette_card", ui.Box {
             style: card_st,
             w: .Fill,
-            h: .Fill,
-            max_w: 540.0,
-            max_h: 430.0,
+            h: .Hug,
+            max_w: 560.0,
+            max_h: 520.0,
             gap: 8.0,
         }) { mut v =>
-            let title_st = text_ui_style(mut v, theme, dark, 12.0, true, 0.72)
-            v.text("palette_title", "COMMAND PALETTE", title_st)
-            let qbg = to_color(blend(card_bg_s, theme.bg, 0.65))
-            let qst = v.style(ui.Style {
-                bg: .Some(qbg),
-                border: .Some(border),
-                border_w: 1.0,
-                radius: 8.0,
-                pad: ui.Insets.xy(10.0, 8.0),
-                color: .Some(to_color(theme.fg)),
-                font: ui.Font { scale: 1.0, face: ui.FACE_MONO, size_pt: 13.0, explicit_face: true },
-            })
-            let qlabel = std.text.concat("> ", std.text.concat(s.palette_query, "\u{258F}"))
-            v.text("palette_query_box", qlabel, qst)
-            let items = palette_filtered(s.palette_query)
-            if items.len() == 0u64 {
-                let empty_st = text_ui_style(mut v, theme, dark, 12.0, false, 0.55)
-                v.text("palette_empty", "No matching commands", empty_st)
-            } else {
-                let limit = if items.len() > 10u64 { 10u64 } else { items.len() }
-                v.scroll("palette_list", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
-                    for i in 0..limit {
-                        let item = items[i]
-                        let selected = i == s.palette_selected
-                        let row_bg_s = if selected { blend(card_bg_s, theme.selection_bg, 0.7) } else { blend(card_bg_s, theme.bg, 0.35) }
-                        let row_bg = to_color(row_bg_s)
-                        let fg = to_color_a(theme.fg, if selected { 1.0 } else { 0.86 })
-                        let rst = button_style(mut v, row_bg, fg, 12.5, selected)
-                        let label = if item.hint.len() > 0u64 {
-                            std.text.concat(std.text.concat(item.title, "    "), item.hint)
-                        } else { item.title.clone() }
-                        v.button_box(key_u64("pal_item_", i), label, .Fill, .Fixed { pt: 29.0 }, rst, Msg.Execute(item.action))
-                    }
+            v.row("palette_handle_row", ui.Box { w: .Fill, h: .Fixed { pt: 12.0 }, align: .Center, justify: .Center }) { mut v =>
+                v.rect("palette_handle", ui.Box { style: handle_st, w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 4.0 } })
+            }
+            v.row("palette_header", ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, align: .Center, gap: 8.0 }) { mut v =>
+                v.text("palette_title", "Commands", title_st)
+                v.spacer("palette_hspacer", .Fill, .Hug)
+                v.button_box("palette_close", "Close", .Hug, .Fixed { pt: 40.0 }, small_btn, Msg.CloseOverlay)
+            }
+            v.row("palette_search_row", ui.Box { w: .Fill, h: .Fixed { pt: 46.0 }, align: .Center, gap: 8.0 }) { mut v =>
+                v.text_box("palette_query_box", qlabel, .Fill, .Fixed { pt: 44.0 }, qst)
+                if qeff.len() > 0u64 {
+                    v.button_box("palette_clear", "Clear", .Hug, .Fixed { pt: 44.0 }, small_btn, Msg.ClearPalette)
                 }
             }
+            if items.len() == 0u64 {
+                let empty_st = text_ui_style(mut v, theme, dark, 14.0, false, 0.62)
+                v.text("palette_empty", "No matching commands", empty_st)
+            } else {
+                let total = items.len()
+                let sel = if s.palette_selected < total { s.palette_selected } else { total - 1u64 }
+                let limit = if total > max_rows { max_rows } else { total }
+                let start = if sel >= limit { sel - limit + 1u64 } else { 0u64 }
+                let show_hint = match s.platform { .MacOs => true, .Other => false }
+                for j in 0..limit {
+                    let i = start + j
+                    let item = items[i]
+                    let selected = i == sel
+                    let row_bg_s = if selected { blend(card_bg_s, theme.selection_bg, 0.75) } else { blend(card_bg_s, theme.bg, 0.28) }
+                    let row_bg = to_color(row_bg_s)
+                    let fg = to_color_a(theme.fg, if selected { 1.0 } else { 0.86 })
+                    let rst = button_style(mut v, row_bg, fg, 14.5, selected)
+                    let label = if show_hint && item.hint.len() > 0u64 {
+                        std.text.concat(std.text.concat(item.title, "  "), item.hint)
+                    } else { item.title.clone() }
+                    v.button_box(key_u64("pal_item_", i), label, .Fill, .Fixed { pt: 44.0 }, rst, Msg.Execute(item.action))
+                }
+                let footer = std.text.with_capacity(72u64)
+                footer.push("Showing ")
+                std.text.push_u64(mut footer, start + 1u64)
+                footer.push("-")
+                std.text.push_u64(mut footer, start + limit)
+                footer.push(" of ")
+                std.text.push_u64(mut footer, total)
+                footer.push("  ·  Enter to run")
+                v.text("palette_footer", footer, muted)
+            }
+        }
+    }
+}
+
+fn draw_overflow(s: TerminalApp, theme: ui.terminal.Theme, dark: bool, mut v: ui.View<Msg>) {
+    let overlay_st = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, if dark { 0.55 } else { 0.32 })),
+        overlay: true,
+        blocks_input: false,
+        pad: ui.Insets {
+            left: 12.0 + s.inset_left,
+            top: 12.0 + s.inset_top,
+            right: 12.0 + s.inset_right,
+            bottom: 12.0 + s.inset_bottom,
+        },
+    })
+    let card_bg_s = blend(theme.bg, theme.fg, if dark { 0.08 } else { 0.04 })
+    let card_st = v.style(ui.Style {
+        bg: .Some(to_color(card_bg_s)),
+        border: .Some(to_color_a(theme.fg, 0.24)),
+        border_w: 1.0,
+        radius: 18.0,
+        pad: ui.Insets { left: 14.0, top: 10.0, right: 14.0, bottom: 14.0 },
+        overlay: true,
+        clip_children: true,
+    })
+    let title_st = text_ui_style(mut v, theme, dark, 16.0, true, 1.0)
+    let row_bg = to_color(blend(card_bg_s, theme.bg, 0.38))
+    let row_fg = to_color_a(theme.fg, 0.95)
+    let row_st = button_style(mut v, row_bg, row_fg, 15.0, false)
+    let close_st = button_style(mut v, to_color(blend(card_bg_s, theme.selection_bg, 0.55)), to_color(theme.fg), 13.0, true)
+    v.col("overflow_overlay", ui.Box {
+        style: overlay_st,
+        w: .Fill,
+        h: .Fill,
+        align: .Center,
+        justify: .End,
+        gap: 0.0,
+    }) { mut v =>
+        v.col("overflow_card", ui.Box {
+            style: card_st,
+            w: .Fill,
+            h: .Hug,
+            max_w: 440.0,
+            gap: 8.0,
+        }) { mut v =>
+            v.row("overflow_header", ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, align: .Center, gap: 8.0 }) { mut v =>
+                v.text("overflow_title", "More", title_st)
+                v.spacer("overflow_hspacer", .Fill, .Hug)
+                v.button_box("overflow_close", "Close", .Hug, .Fixed { pt: 44.0 }, close_st, Msg.CloseOverlay)
+            }
+            v.button_box("overflow_settings", "Settings", .Fill, .Fixed { pt: 48.0 }, row_st, Msg.OpenSettings)
+            v.button_box("overflow_split_right", "Split right", .Fill, .Fixed { pt: 48.0 }, row_st, Msg.Execute(Action.SplitRight))
+            v.button_box("overflow_split_down", "Split down", .Fill, .Fixed { pt: 48.0 }, row_st, Msg.Execute(Action.SplitDown))
+            v.button_box("overflow_close_tab", "Close session", .Fill, .Fixed { pt: 48.0 }, row_st, Msg.Execute(Action.CloseTab))
+            v.button_box("overflow_clear", "Clear scrollback", .Fill, .Fixed { pt: 48.0 }, row_st, Msg.Execute(Action.ClearScrollback))
         }
     }
 }
@@ -1253,14 +1399,14 @@ fn draw_settings(s: TerminalApp, theme: ui.terminal.Theme, dark: bool, mut v: ui
         w: .Fill,
         h: .Fill,
         align: .Center,
-        justify: .Center,
+        justify: .End,
     }) { mut v =>
         v.col("settings_card", ui.Box {
             style: card_st,
             w: .Fill,
             h: .Fill,
-            max_w: 520.0,
-            max_h: 410.0,
+            max_w: 560.0,
+            max_h: 520.0,
             gap: 9.0,
         }) { mut v =>
             v.scroll("settings_scroll", ui.Box { w: .Fill, h: .Fill, gap: 9.0 }) { mut v =>
@@ -1272,29 +1418,29 @@ fn draw_settings(s: TerminalApp, theme: ui.terminal.Theme, dark: bool, mut v: ui
             let fg = to_color_a(theme.fg, 0.95)
             let bs = button_style(mut v, row_bg, fg, 12.5, false)
             let ap = if s.config.dark { "Dark" } else { "Light" }
-            v.button_box("set_theme", std.text.concat("Appearance: ", ap), .Fill, .Fixed { pt: 30.0 }, bs, Msg.Execute(Action.ToggleTheme))
+            v.button_box("set_theme", std.text.concat("Appearance: ", ap), .Fill, .Fixed { pt: 44.0 }, bs, Msg.Execute(Action.ToggleTheme))
             let fs = std.text.with_capacity(32u64)
             fs.push("Font size: ")
             std.text.push_u64(mut fs, s.config.font_size.to_u64())
-            fs.push(" pt  (cmd+- / cmd+=)")
-            v.button_box("set_font", fs, .Fill, .Fixed { pt: 30.0 }, bs, Msg.Execute(Action.FontIncrease))
+            fs.push(" pt")
+            v.button_box("set_font", fs, .Fill, .Fixed { pt: 44.0 }, bs, Msg.Execute(Action.FontIncrease))
             let sb = std.text.with_capacity(48u64)
             sb.push("Scrollback: ")
             std.text.push_u64(mut sb, s.config.scrollback_lines)
             sb.push(" lines")
-            v.button_box("set_scrollback", sb, .Fill, .Fixed { pt: 30.0 }, bs, Msg.Execute(Action.CycleScrollback))
-            v.button_box("set_shell_integration", std.text.concat("Shell integration (OSC 133/7/9;9): ", if s.config.shell_integration { "On" } else { "Off" }), .Fill, .Fixed { pt: 30.0 }, bs, Msg.Execute(Action.ToggleShellIntegration))
-            v.button_box("set_copy_on_select", std.text.concat("Copy on select: ", if s.config.copy_on_select { "On" } else { "Off" }), .Fill, .Fixed { pt: 30.0 }, bs, Msg.Execute(Action.ToggleCopyOnSelect))
-            v.button_box("set_cursor_blink", std.text.concat("Cursor blink: ", if s.config.cursor_blink { "On" } else { "Off" }), .Fill, .Fixed { pt: 30.0 }, bs, Msg.Execute(Action.ToggleCursorBlink))
+            v.button_box("set_scrollback", sb, .Fill, .Fixed { pt: 44.0 }, bs, Msg.Execute(Action.CycleScrollback))
+            v.button_box("set_shell_integration", std.text.concat("Shell integration (OSC 133/7/9;9): ", if s.config.shell_integration { "On" } else { "Off" }), .Fill, .Fixed { pt: 44.0 }, bs, Msg.Execute(Action.ToggleShellIntegration))
+            v.button_box("set_copy_on_select", std.text.concat("Copy on select: ", if s.config.copy_on_select { "On" } else { "Off" }), .Fill, .Fixed { pt: 44.0 }, bs, Msg.Execute(Action.ToggleCopyOnSelect))
+            v.button_box("set_cursor_blink", std.text.concat("Cursor blink: ", if s.config.cursor_blink { "On" } else { "Off" }), .Fill, .Fixed { pt: 44.0 }, bs, Msg.Execute(Action.ToggleCursorBlink))
             let lines = s.config.binds.len()
             let bind_view = std.text.with_capacity(96u64)
             bind_view.push("Keybindings: ")
             std.text.push_u64(mut bind_view, 10u64 + lines)
-            bind_view.push(" actions (cmd+t tab, cmd+d split, cmd+k palette, cmd+f find)")
+            bind_view.push(" actions")
             v.text("set_keys", bind_view, muted)
             v.spacer("set_spacer", .Fill, .Fill)
             let close_st = button_style(mut v, to_color(blend(card_bg_s, theme.selection_bg, 0.55)), to_color(theme.fg), 12.5, true)
-            v.button_box("set_close", "Close  (Esc)", .Hug, .Fixed { pt: 28.0 }, close_st, Msg.CloseOverlay)
+            v.button_box("set_close", "Close  (Esc)", .Hug, .Fixed { pt: 44.0 }, close_st, Msg.CloseOverlay)
             }
         }
     }
@@ -1363,9 +1509,10 @@ fn terminal_draw(s: TerminalApp, mut v: ui.View<Msg>) {
         }
         if s.palette_open { draw_palette(s, theme, dark, mut v) }
         if s.settings_open { draw_settings(s, theme, dark, mut v) }
+        if s.overflow_open { draw_overflow(s, theme, dark, mut v) }
     }
     // Attach raw input to the root stack after it closes.
-    let overlay_open = s.palette_open || s.settings_open
+    let overlay_open = s.palette_open || s.settings_open || s.overflow_open
     let rects_active = s.active_rects()
     let active_pid = s.active_pane_id()
     let bar_h = TABBAR_H + s.inset_top

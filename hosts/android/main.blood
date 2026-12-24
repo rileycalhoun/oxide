@@ -49,7 +49,7 @@ fn snapshot_config(bytes: [u8]) -> terminal.TerminalConfig {
         | (bytes[7u64].to_u32() << 16u32)
         | (bytes[8u64].to_u32() << 24u32)
     let fs: f32 = std.f32.from_bits(fs_bits)
-    if !(std.f32.is_finite(fs) && fs >= 8.0 && fs <= 28.0) { fs = 13.0 }
+    if !(std.f32.is_finite(fs) && fs >= 8.0 && fs <= 28.0) { fs = 15.0 }
     let sb: u64 = 0u64
     for i in 0..8u64 {
         sb = sb | (bytes[9u64 + i].to_u64() << (i * 8u64).to_u32())
@@ -109,6 +109,47 @@ fn apply_insets(mut state: AndroidState) {
     state.rt.state.refresh_layout()
 }
 
+fn keyboard_budget(state: AndroidState) -> u32 {
+    if state.rt.state.palette_open { 1024u32 }
+    else if state.rt.state.settings_open || state.rt.state.overflow_open { 0u32 }
+    else { 4096u32 }
+}
+
+fn android_key_to_host(code: i32) -> i32 {
+    if code >= 29i32 && code <= 54i32 { return 97i32 + (code - 29i32) }
+    if code >= 7i32 && code <= 16i32 { return 48i32 + (code - 7i32) }
+    match code {
+        66i32 | 160i32 | 23i32 | 96i32 => ui.engine.HOST_KEY_ENTER,
+        61i32 => ui.engine.HOST_KEY_TAB,
+        111i32 => ui.engine.HOST_KEY_ESCAPE,
+        67i32 => ui.engine.HOST_KEY_BACKSPACE,
+        112i32 => ui.engine.HOST_KEY_DELETE,
+        19i32 => ui.engine.HOST_KEY_UP,
+        20i32 => ui.engine.HOST_KEY_DOWN,
+        21i32 => ui.engine.HOST_KEY_LEFT,
+        22i32 => ui.engine.HOST_KEY_RIGHT,
+        122i32 => ui.engine.HOST_KEY_HOME,
+        123i32 => ui.engine.HOST_KEY_END,
+        92i32 => ui.engine.HOST_KEY_PAGE_UP,
+        93i32 => ui.engine.HOST_KEY_PAGE_DOWN,
+        62i32 => ui.engine.HOST_KEY_SPACE,
+        124i32 => 63271i32,
+        68i32 => 96i32,
+        69i32 => 45i32,
+        70i32 => 61i32,
+        71i32 => 91i32,
+        72i32 => 93i32,
+        73i32 => 92i32,
+        74i32 => 59i32,
+        75i32 => 39i32,
+        76i32 => 47i32,
+        77i32 => 64i32,
+        81i32 => 43i32,
+        18i32 => 35i32,
+        _ => -1i32
+    }
+}
+
 fn sync_android_host(mut rt: oxide.app.Runtime<terminal.TerminalApp, terminal.Msg>, handle: u64) needs { OxideJniBridge } {
     if rt.host.take_clipboard_write() is .Some(text) {
         let bytes = std.bytes.of_str(text)
@@ -141,18 +182,28 @@ pub fn android_event(
         state.left = a.to_f32() / 16.0
         state.top = b.to_f32() / 16.0
         apply_insets(mut state)
-        return ui.android.REQ_WANTS_FRAME | ui.android.REQ_WANTS_KEYBOARD
+        let flags = ui.android.Surface.requests(state.surface, keyboard_budget(state), false)
+        return flags | ui.android.REQ_WANTS_FRAME
     }
     if kind == 202u32 {
         state.right = a.to_f32() / 16.0
         state.bottom = b.to_f32() / 16.0
         apply_insets(mut state)
-        return ui.android.REQ_WANTS_FRAME | ui.android.REQ_WANTS_KEYBOARD
+        let flags = ui.android.Surface.requests(state.surface, keyboard_budget(state), false)
+        return flags | ui.android.REQ_WANTS_FRAME
     }
     let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
     let win = state.surface.inner.window
     let rt = state.rt
-    ui.android.route(mut win, mut rt, ev)
+    if kind == ui.engine.EV_PREEDIT || kind == ui.engine.EV_COMMIT {
+        let txt = std.text.from_utf8_lossy(text)
+        match ui.engine.HostEvent.ime_input(ev, move txt) {
+            .Some(inp) => { oxide.app.input(mut win, mut rt, inp) }
+            .None => {}
+        }
+    } else {
+        ui.android.route(mut win, mut rt, ev)
+    }
     let is_resize = kind == ui.engine.EV_RESIZE
     let is_tick = kind == ui.engine.EV_TICK
     if is_resize {
@@ -178,10 +229,11 @@ pub fn android_event(
     state.surface.inner.window = move win
     state.rt = move rt
     provide { ui.WindowHost } {
+        state.rt.state.sync_metrics_handle(handle)
         ui.android.Surface.frame(mut state.surface, state.rt, handle)
     }
-    let flags = ui.android.Surface.requests(state.surface, 0u32, true)
-    flags | ui.android.REQ_WANTS_FRAME | ui.android.REQ_WANTS_KEYBOARD
+    let flags = ui.android.Surface.requests(state.surface, keyboard_budget(state), true)
+    flags | ui.android.REQ_WANTS_FRAME
 }
 
 @export("blood_android_snapshot")
@@ -237,6 +289,20 @@ pub fn jni_ime_preedit(env: u64, thiz: u64, text: u64, start: i32, end: i32) nee
 @export("Java_com_rileycalhoun_oxide_terminal_MainActivity_nativeA11yAnnounce")
 pub fn jni_a11y_announce(env: u64, thiz: u64, text: u64) needs { OxideJniBridge } {
     OxideJniBridge.a11y_announce(env, thiz, text)
+}
+
+@export("Java_com_rileycalhoun_oxide_terminal_MainActivity_nativeInjectKey")
+pub fn jni_inject_key(env: u64, thiz: u64, android_code: i32, mods: u32, down: u8) needs { OxideJniBridge } {
+    let _ = env
+    let _ = thiz
+    let h = OxideJniBridge.active_handle()
+    if h == 0u64 { return }
+    let key = android_key_to_host(android_code)
+    if key < 0i32 { return }
+    let now = OxideJniBridge.now_ns()
+    let kind: u32 = if down != 0u8 { ui.engine.EV_KEY } else { ui.engine.EV_KEY_UP }
+    let empty: [u8] = []
+    let _ = OxideJniBridge.inject(h, kind, mods, key, android_code, now, empty)
 }
 
 pub fn main() -> u8 { 0u8 }

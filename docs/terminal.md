@@ -5,6 +5,19 @@ layout: default
 
 # Terminal slice 1
 
+## Android mobile controls
+
+- Top bar: active session title, compact numbered session switcher, + new session, Commands,
+  and More overflow (Settings, split right/down, close session, clear scrollback).
+- Command palette: responsive bottom sheet with prominent search, live composition preview,
+  Clear/Close controls, 44dp rows, result counter, and a sliding visible window that always keeps
+  the selected command inside the card. Unknown hints are hidden off macOS.
+- Accessory key bar: horizontally scrollable Esc/Tab/Ctrl/Alt/arrows/Home/End/PgUp/PgDn/Ins/Del,
+  Ctrl+C/Ctrl+D and symbols, with latch/lock modifiers, repeat on navigation keys, preserved IME
+  focus, and collapse to a Keys chip.
+- Terminal metrics refresh from Android font metrics/density; default font size is 15pt and can
+  be changed in Settings. Overlay padding respects system bars/IME insets.
+
 apps/terminal is the first end-to-end Oxide app. It runs on Blood's terminal stack
 (pkg/vt, pkg/ui/terminal, pkg/pty) and uses oxide.app for state, messages, view, effects, and
 lifecycle. It does not fork or duplicate terminal emulation/rendering.

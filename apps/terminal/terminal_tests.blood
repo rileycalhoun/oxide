@@ -112,7 +112,7 @@ test "selection, copy, paste, and find route through app clipboard/search effect
     feed(mut rt, 0u64, "hello world\r\nsecond line\r\n", 1_000_000u64)
     let _ = h.step(mut rt)
     // Drag across "hello" on row 0 (cell metrics: pad 10,8; cell 8.4x18; body y starts at 36).
-    let y = 36.0 + 8.0 + 9.0
+    let y = TABBAR_H + 8.0 + 9.0
     let x0 = 10.0 + 2.0
     let x1 = 10.0 + 4.0 * 8.4 + 3.0
     let _ = h.down(mut rt, x0, y)
@@ -180,6 +180,35 @@ test "command palette filters commands, executes toggle theme, and settings/keyb
     assert action_for(round, ui.KeyIn.Char { ch: ';' }, ui.Mods { cmd: true }) is .Some(.OpenPalette)
 }
 
+test "palette owns IME text, preserves composition, and keeps selection visible" {
+    let w: f32 = 390.0
+    let h: f32 = 760.0
+    let rt: oxide.app.Runtime<TerminalApp, Msg> = oxide.app.Runtime.new(TerminalApp.new(w, h), w, h)
+    let hh = oxide.test.Harness.new<Msg>(512u64, w, h)
+    rt.state.set_insets(0.0, 0.0, 0.0, 280.0)
+    let _ = hh.dispatch(mut rt, Msg.FocusRoot)
+    let _ = hh.dispatch(mut rt, Msg.OpenPalette)
+    let _ = hh.preedit(mut rt, "set", 3u32)
+    assert rt.state.palette_preedit == "set" && rt.state.palette_query == ""
+    let _ = hh.text_input(mut rt, "settings")
+    assert rt.state.palette_query == "settings" && rt.state.palette_preedit == ""
+    assert palette_filtered(rt.state.palette_query).len() > 0u64
+    assert write_text(rt).len() == 0u64
+    let _ = hh.dispatch(mut rt, Msg.ClearPalette)
+    assert rt.state.palette_query == ""
+    for i in 0..7u64 { let _ = hh.key(mut rt, ui.KeyIn.Down, ui.Mods {}) }
+    assert rt.state.palette_selected == 7u64
+    let root = ui.Id.root().child("term_app")
+    let card = root.child("palette_overlay").child("palette_card")
+    let selected = hh.expect_rect(card.child("pal_item_7"))
+    let card_r = hh.expect_rect(card)
+    assert selected.y >= card_r.y && selected.y + selected.h <= card_r.y + card_r.h
+    let _ = hh.key(mut rt, ui.KeyIn.Escape, ui.Mods {})
+    assert !rt.state.palette_open
+    let _ = hh.text_input(mut rt, "echo")
+    assert write_text(rt) == "echo"
+  }
+
 test "narrow mobile layout keeps overlays and tab controls on screen" {
     let w: f32 = 390.0
     let h: f32 = 760.0
@@ -200,7 +229,7 @@ test "narrow mobile layout keeps overlays and tab controls on screen" {
     assert settings.x + settings.w <= w && settings.y + settings.h <= h
     let _ = hh.dispatch(mut rt, Msg.CloseOverlay)
     let tabbar = root.child("term_content").child("term_tabbar")
-    let settings_btn = hh.expect_rect(tabbar.child("tab_settings"))
+    let settings_btn = hh.expect_rect(tabbar.child("tab_more"))
     assert settings_btn.x >= 0.0 && settings_btn.x + settings_btn.w <= w
 
     let _ = hh.resize(mut rt, 760.0, 360.0)
@@ -208,6 +237,22 @@ test "narrow mobile layout keeps overlays and tab controls on screen" {
     let wide_palette = hh.expect_rect(root.child("palette_overlay").child("palette_card"))
     assert wide_palette.x >= 0.0 && wide_palette.y >= 0.0
     assert wide_palette.x + wide_palette.w <= 760.0 && wide_palette.y + wide_palette.h <= 360.0
+  }
+
+test "overflow menu reaches settings and preedit cancellation clears terminal composition" {
+    let (rt, h) = boot()
+    let _ = h.dispatch(mut rt, Msg.FocusRoot)
+    let _ = h.preedit(mut rt, "\u{3042}", 3u32)
+    assert rt.state.panes[0u64].pane.ime is ui.terminal.ImeState.Preedit { .. }
+    let _ = h.preedit(mut rt, "", 0u32)
+    assert rt.state.panes[0u64].pane.ime is ui.terminal.ImeState.Inactive
+    let _ = h.dispatch(mut rt, Msg.ToggleOverflow)
+    assert rt.state.overflow_open && !rt.state.palette_open && !rt.state.settings_open
+    let root = ui.Id.root().child("term_app")
+    let row = h.expect_rect(root.child("overflow_overlay").child("overflow_card").child("overflow_settings"))
+    assert row.w > 0.0 && row.h >= 48.0
+    let _ = h.dispatch(mut rt, Msg.OpenSettings)
+    assert rt.state.settings_open && !rt.state.overflow_open
   }
 
 test "Kitty and DEC Sixel graphics decode through Blood vt/ui.terminal" {

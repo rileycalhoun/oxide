@@ -59,8 +59,10 @@ The app in apps/terminal uses Blood's terminal stack directly (no duplicated ter
   prompt-jump keybindings/actions;
 - command palette, settings overlay, configurable keybindings and basic settings loaded from
   OXIDE_CONFIG or ~/.config/oxide/terminal.conf;
-- polished dark/light theme, cursor, tab bar, palette and settings visual treatment using Blood's
-  cell renderer and theme tokens.
+- polished dark/light theme, cursor, mobile toolbar/overflow, responsive bottom-sheet palette,
+  inset-safe settings and 15pt default typography refreshed from Android font metrics;
+- Android accessory-key bar above the IME (Esc/Tab/Ctrl/Alt/arrows/navigation/symbols, modifier
+  latch/lock, repeat keys, collapse), with 48dp touch targets and no C changes for input wiring.
 
 Known gaps and upstream Blood blockers are recorded in [docs/terminal.md](docs/terminal.md).
 Most notable: standard OSC 52 is still pass-through in pinned Blood v0.0.22, while DEC Sixel
@@ -76,8 +78,9 @@ blood test apps/terminal
 The oxide.test suite covers headless frame snapshots, truecolor/wide/emoji rendering, keyboard and
 IME input, PTY byte effects, resize, selection/copy/paste, find/search, tabs/splits/focus/close,
 shell integration marks/cwd/clipboard, palette/settings/keybindings, Kitty graphics protocol, and a
-ui.FakeShell runtime run without ui.WindowHost. Deterministic tests run on the host (Linux here) and
-the same pure runtime is exported by the Android cdylib.
+ui.FakeShell runtime run without ui.WindowHost, plus narrow/keyboard-inset responsive layout,
+palette composition ownership, selection visibility and overflow-menu coverage. Deterministic
+tests run on the host (Linux here) and the same pure runtime is exported by the Android cdylib.
 
 ## Building and packaging
 

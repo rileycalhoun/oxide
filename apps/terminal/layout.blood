@@ -4,7 +4,7 @@
 /// creation, dead-pane pruning, presented rects, hit testing, and directional focus.
 namespace terminal
 
-pub const TABBAR_H: f32 = 36.0
+pub const TABBAR_H: f32 = 56.0
 pub const DIVIDER: f32 = 4.0
 
 @derive(Copy, Eq, Show)

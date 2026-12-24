@@ -6,14 +6,22 @@ import android.app.NativeActivity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Bundle
+import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
-import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.InputConnection
-import android.view.inputmethod.InputConnectionWrapper
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
+import android.widget.LinearLayout
+import android.widget.TextView
 import java.nio.charset.StandardCharsets
 
 /**
@@ -27,6 +35,17 @@ import java.nio.charset.StandardCharsets
  */
 class MainActivity : NativeActivity() {
     private var inputView: TerminalInputView? = null
+    private var accessoryBar: LinearLayout? = null
+    private var accessoryScroll: HorizontalScrollView? = null
+    private var accessoryToggle: TextView? = null
+    private var ctrlKey: TextView? = null
+    private var altKey: TextView? = null
+    private var ctrlLatch = false
+    private var ctrlLocked = false
+    private var altLatch = false
+    private var altLocked = false
+    private var accessoryCollapsed = false
+    private var accessoryVisible = false
 
     companion object {
         init {
@@ -38,6 +57,7 @@ class MainActivity : NativeActivity() {
     private external fun nativeImeCommit(text: ByteArray, composed: Boolean)
     private external fun nativeImePreedit(text: ByteArray?, cursorStart: Int, cursorEnd: Int)
     private external fun nativeA11yAnnounce(text: String)
+    private external fun nativeInjectKey(keyCode: Int, mods: Int, down: Boolean)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -53,6 +73,7 @@ class MainActivity : NativeActivity() {
             val lp = ViewGroup.LayoutParams(1, 1)
             decor.addView(iv, lp)
             inputView = iv
+            if (decor is FrameLayout) buildAccessoryBar(decor)
         }
         decor.requestApplyInsets()
     }
@@ -88,26 +109,291 @@ class MainActivity : NativeActivity() {
     internal fun imeCommit(text: ByteArray, composed: Boolean) = nativeImeCommit(text, composed)
     internal fun imePreedit(text: ByteArray?, start: Int, end: Int) = nativeImePreedit(text, start, end)
 
+    internal fun uiModsFromMeta(metaState: Int): Int {
+        var mods = 0
+        if ((metaState and KeyEvent.META_CTRL_ON) != 0) mods = mods or 1
+        if ((metaState and KeyEvent.META_SHIFT_ON) != 0) mods = mods or 2
+        if ((metaState and KeyEvent.META_ALT_ON) != 0) mods = mods or 4
+        if ((metaState and KeyEvent.META_META_ON) != 0) mods = mods or 8
+        return mods
+    }
+
+    internal fun injectImeKeyEvent(event: KeyEvent) {
+        nativeInjectKey(event.keyCode, uiModsFromMeta(event.metaState), event.action == KeyEvent.ACTION_DOWN)
+    }
+
+    internal fun injectImeKeyTap(keyCode: Int, metaState: Int = 0) {
+        val mods = uiModsFromMeta(metaState)
+        nativeInjectKey(keyCode, mods, true)
+        nativeInjectKey(keyCode, mods, false)
+    }
+
+    internal fun injectAccessoryKeyTap(keyCode: Int, mods: Int) {
+        nativeInjectKey(keyCode, mods, true)
+        nativeInjectKey(keyCode, mods, false)
+    }
+
+    internal fun injectAccessoryText(text: String) {
+        imeCommit(text.toByteArray(StandardCharsets.UTF_8), false)
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
+
+    private fun updateAccessoryBar(imeBottomPx: Int) {
+        val bar = accessoryBar ?: return
+        val show = imeBottomPx > 0
+        if (show != accessoryVisible) {
+            accessoryVisible = show
+            bar.visibility = if (show) View.VISIBLE else View.GONE
+        }
+        if (show) bar.translationY = -imeBottomPx.toFloat()
+    }
+
     private fun forwardInsets(insets: WindowInsets) {
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+        val d = resources.displayMetrics.density
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
-            val d = resources.displayMetrics.density
+            val imePx = insets.getInsets(WindowInsets.Type.ime()).bottom
+            updateAccessoryBar(imePx)
+            val reserve = if (accessoryVisible) dp(48) else 0
             nativeInsets(
                 (bars.left / d).toInt(),
                 (bars.top / d).toInt(),
                 (bars.right / d).toInt(),
-                (bars.bottom / d).toInt(),
+                ((bars.bottom + reserve) / d).toInt(),
             )
         } else {
             @Suppress("DEPRECATION")
-            val d = resources.displayMetrics.density
+            val rawBottom = insets.systemWindowInsetBottom
+            val imePx = if (rawBottom > dp(96)) rawBottom else 0
+            updateAccessoryBar(imePx)
+            val reserve = if (accessoryVisible) dp(48) else 0
             nativeInsets(
                 (insets.systemWindowInsetLeft / d).toInt(),
                 (insets.systemWindowInsetTop / d).toInt(),
                 (insets.systemWindowInsetRight / d).toInt(),
-                (insets.systemWindowInsetBottom / d).toInt(),
+                ((rawBottom + reserve) / d).toInt(),
             )
         }
+    }
+
+    private fun keyBackground(active: Boolean): GradientDrawable {
+        val bg = GradientDrawable()
+        bg.setColor(if (active) Color.rgb(47, 129, 247) else Color.rgb(35, 43, 54))
+        bg.cornerRadius = dp(8).toFloat()
+        bg.setStroke(dp(1), if (active) Color.rgb(130, 177, 255) else Color.rgb(67, 79, 92))
+        return bg
+    }
+
+    private fun makeKey(label: String, description: String): TextView {
+        val v = TextView(this)
+        v.text = label
+        v.contentDescription = description
+        v.textSize = 13f
+        v.typeface = Typeface.MONOSPACE
+        v.setTextColor(Color.rgb(230, 237, 243))
+        v.gravity = Gravity.CENTER
+        v.minWidth = dp(44)
+        v.minHeight = dp(44)
+        v.setPadding(dp(10), 0, dp(10), 0)
+        v.isFocusable = false
+        v.isFocusableInTouchMode = false
+        v.isClickable = true
+        v.background = keyBackground(false)
+        return v
+    }
+
+    private fun bindKey(view: TextView, repeat: Boolean, action: () -> Unit) {
+        if (!repeat) {
+            view.setOnClickListener {
+                action()
+                inputView?.requestFocus()
+            }
+            return
+        }
+        var pending: Runnable? = null
+        view.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    v.isPressed = true
+                    v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    action()
+                    val runnable = object : Runnable {
+                        override fun run() {
+                            action()
+                            v.postDelayed(this, 60)
+                        }
+                    }
+                    pending = runnable
+                    v.postDelayed(runnable, 360)
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.isPressed = false
+                    pending?.let { v.removeCallbacks(it) }
+                    pending = null
+                    if (event.actionMasked == MotionEvent.ACTION_UP) inputView?.requestFocus()
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    private fun currentMods(): Int {
+        var mods = 0
+        if (ctrlLatch || ctrlLocked) mods = mods or 1
+        if (altLatch || altLocked) mods = mods or 4
+        return mods
+    }
+
+    private fun refreshModifiers() {
+        val ctrlActive = ctrlLatch || ctrlLocked
+        val altActive = altLatch || altLocked
+        ctrlKey?.apply {
+            text = if (ctrlLocked) "Ctrl*" else "Ctrl"
+            background = keyBackground(ctrlActive)
+        }
+        altKey?.apply {
+            text = if (altLocked) "Alt*" else "Alt"
+            background = keyBackground(altActive)
+        }
+    }
+
+    private fun consumeMods() {
+        if (!ctrlLocked) ctrlLatch = false
+        if (!altLocked) altLatch = false
+        refreshModifiers()
+    }
+
+    private fun performKey(code: Int) {
+        injectAccessoryKeyTap(code, currentMods())
+        consumeMods()
+    }
+
+    private fun performSymbol(text: String, baseCode: Int) {
+        val mods = currentMods()
+        if ((mods and 5) == 0) injectAccessoryText(text) else injectAccessoryKeyTap(baseCode, mods)
+        consumeMods()
+    }
+
+    private fun addKey(keys: LinearLayout, label: String, desc: String, code: Int, repeat: Boolean = false): TextView {
+        val b = makeKey(label, desc)
+        bindKey(b, repeat) { performKey(code) }
+        keys.addView(b, LinearLayout.LayoutParams(dp(48), LinearLayout.LayoutParams.MATCH_PARENT).apply {
+            setMargins(dp(2), dp(4), dp(2), dp(4))
+        })
+        return b
+    }
+
+    private fun addSymbol(keys: LinearLayout, label: String, desc: String, baseCode: Int) {
+        val b = makeKey(label, desc)
+        bindKey(b, false) { performSymbol(label, baseCode) }
+        keys.addView(b, LinearLayout.LayoutParams(dp(44), LinearLayout.LayoutParams.MATCH_PARENT).apply {
+            setMargins(dp(2), dp(4), dp(2), dp(4))
+        })
+    }
+
+    private fun addModifier(keys: LinearLayout, ctrl: Boolean) {
+        val b = makeKey(if (ctrl) "Ctrl" else "Alt", if (ctrl) "Control modifier" else "Alt modifier")
+        b.setOnClickListener {
+            if (ctrl) {
+                if (ctrlLocked) { ctrlLocked = false; ctrlLatch = false } else { ctrlLatch = !ctrlLatch }
+            } else {
+                if (altLocked) { altLocked = false; altLatch = false } else { altLatch = !altLatch }
+            }
+            refreshModifiers()
+            inputView?.requestFocus()
+        }
+        b.setOnLongClickListener {
+            if (ctrl) { ctrlLocked = !ctrlLocked; ctrlLatch = ctrlLocked }
+            else { altLocked = !altLocked; altLatch = altLocked }
+            refreshModifiers()
+            inputView?.requestFocus()
+            true
+        }
+        if (ctrl) ctrlKey = b else altKey = b
+        keys.addView(b, LinearLayout.LayoutParams(dp(54), LinearLayout.LayoutParams.MATCH_PARENT).apply {
+            setMargins(dp(2), dp(4), dp(2), dp(4))
+        })
+    }
+
+    private fun applyAccessoryCollapsed() {
+        accessoryScroll?.visibility = if (accessoryCollapsed) View.GONE else View.VISIBLE
+        accessoryToggle?.text = if (accessoryCollapsed) "Keys" else "Hide"
+    }
+
+    private fun buildAccessoryBar(decor: FrameLayout) {
+        val prefs = getSharedPreferences("oxide_host", Context.MODE_PRIVATE)
+        accessoryCollapsed = prefs.getBoolean("keys_collapsed", false)
+        val bar = LinearLayout(this)
+        bar.orientation = LinearLayout.HORIZONTAL
+        bar.gravity = Gravity.CENTER_VERTICAL
+        bar.setBackgroundColor(Color.rgb(22, 27, 34))
+        bar.elevation = dp(6).toFloat()
+        bar.setPadding(dp(4), 0, dp(4), 0)
+        bar.visibility = View.GONE
+
+        val toggle = makeKey("Hide", "Toggle terminal accessory keys")
+        toggle.textSize = 12f
+        toggle.setOnClickListener {
+            accessoryCollapsed = !accessoryCollapsed
+            applyAccessoryCollapsed()
+            prefs.edit().putBoolean("keys_collapsed", accessoryCollapsed).apply()
+            inputView?.requestFocus()
+        }
+        bar.addView(toggle, LinearLayout.LayoutParams(dp(54), LinearLayout.LayoutParams.MATCH_PARENT).apply {
+            setMargins(dp(2), dp(4), dp(2), dp(4))
+        })
+        accessoryToggle = toggle
+
+        val scroll = HorizontalScrollView(this)
+        scroll.isHorizontalScrollBarEnabled = false
+        scroll.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
+        val keys = LinearLayout(this)
+        keys.orientation = LinearLayout.HORIZONTAL
+        keys.gravity = Gravity.CENTER_VERTICAL
+        scroll.addView(keys, ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        bar.addView(scroll)
+        accessoryScroll = scroll
+
+        addKey(keys, "Esc", "Escape", KeyEvent.KEYCODE_ESCAPE)
+        addKey(keys, "Tab", "Tab", KeyEvent.KEYCODE_TAB)
+        addModifier(keys, true)
+        addModifier(keys, false)
+        addKey(keys, "←", "Left", KeyEvent.KEYCODE_DPAD_LEFT, true)
+        addKey(keys, "↓", "Down", KeyEvent.KEYCODE_DPAD_DOWN, true)
+        addKey(keys, "↑", "Up", KeyEvent.KEYCODE_DPAD_UP, true)
+        addKey(keys, "→", "Right", KeyEvent.KEYCODE_DPAD_RIGHT, true)
+        addKey(keys, "C", "Control C", KeyEvent.KEYCODE_C).setOnClickListener {
+            injectAccessoryKeyTap(KeyEvent.KEYCODE_C, currentMods() or 1)
+            consumeMods(); inputView?.requestFocus()
+        }
+        addKey(keys, "D", "Control D", KeyEvent.KEYCODE_D).setOnClickListener {
+            injectAccessoryKeyTap(KeyEvent.KEYCODE_D, currentMods() or 1)
+            consumeMods(); inputView?.requestFocus()
+        }
+        addKey(keys, "Home", "Home", KeyEvent.KEYCODE_MOVE_HOME)
+        addKey(keys, "End", "End", KeyEvent.KEYCODE_MOVE_END)
+        addKey(keys, "PgUp", "Page up", KeyEvent.KEYCODE_PAGE_UP)
+        addKey(keys, "PgDn", "Page down", KeyEvent.KEYCODE_PAGE_DOWN)
+        addKey(keys, "Ins", "Insert", KeyEvent.KEYCODE_INSERT)
+        addKey(keys, "Del", "Delete", KeyEvent.KEYCODE_FORWARD_DEL, true)
+        addSymbol(keys, "/", "Slash", KeyEvent.KEYCODE_SLASH)
+        addSymbol(keys, "\\", "Backslash", KeyEvent.KEYCODE_BACKSLASH)
+        addSymbol(keys, "|", "Pipe", KeyEvent.KEYCODE_BACKSLASH)
+        addSymbol(keys, "-", "Hyphen", KeyEvent.KEYCODE_MINUS)
+        addSymbol(keys, "_", "Underscore", KeyEvent.KEYCODE_MINUS)
+        addSymbol(keys, "~", "Tilde", KeyEvent.KEYCODE_GRAVE)
+        addSymbol(keys, "$", "Dollar", KeyEvent.KEYCODE_5)
+        addSymbol(keys, "&", "Ampersand", KeyEvent.KEYCODE_7)
+        addSymbol(keys, "`", "Backtick", KeyEvent.KEYCODE_GRAVE)
+
+        decor.addView(bar, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, dp(48), Gravity.BOTTOM))
+        accessoryBar = bar
+        applyAccessoryCollapsed()
+        refreshModifiers()
     }
 
     internal fun sendKey(event: KeyEvent): Boolean = super.dispatchKeyEvent(event)

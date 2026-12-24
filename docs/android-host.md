@@ -12,9 +12,12 @@ NativeActivity host and a small JNI bridge. Kotlin is never used for terminal/ap
 
 - hosts/android/kotlin/.../MainActivity.kt — NativeActivity subclass: lifecycle/config callbacks,
   WindowInsets listener, IME/InputConnection view, clipboard helpers, Back/key dispatch, a11y
-  announcement.
+  announcement, and the horizontally scrollable terminal accessory-key bar above the IME
+  (Esc/Tab/Ctrl/Alt/arrows/navigation/symbols, latch/lock modifiers, repeat keys, 48dp targets).
 - hosts/android/kotlin/.../TerminalInputView.kt — tiny non-drawing View hosting InputConnection,
-  forwarding composing/commit/delete/key operations to native via JNI.
+  forwarding composing/commit/delete/key operations to native via JNI; supplies a non-null
+  BaseInputConnection and accepts the host's DecorView IME request through
+  checkInputConnectionProxy so InputMethodManager treats it as the served editor.
 - hosts/android/android/host/oxide_jni_bridge.c — JNI array/string lifting and event injection into
   Blood's Android host ABI; no app logic.
 - hosts/android/android/host/native_activity.c + siblings — vendored Blood v0.0.22 C23 Android
@@ -44,10 +47,18 @@ Blood C23 NativeActivity host (vendored) -> Vulkan/ANativeWindow
 - Kotlin converts WindowInsets dp values and IME commits/preedit; C bridge validates active host
   slot and calls the Blood Android event ABI on the UI thread. Inset events update ui.android
   Surface insets and TerminalApp safe-area layout (top/bottom/left/right spacing).
-- Surface.requests ORs REQ_WANTS_KEYBOARD so the soft keyboard can appear for terminal input; the
-  Kotlin focus View provides InputConnection commit/preedit/delete/key routing.
-- Kotlin InputConnection sends IME commit/preedit to the Blood runtime; deletion/key events are
-  forwarded as key events so the terminal handles terminal semantics.
+- android_event requests the keyboard through the Blood protocol editor budget: 1024 bytes
+  while the palette is open, 4096 for terminal input, and 0 for settings/overflow so the IME hides.
+  Manual dismissal remains sticky in the host until a terminal tap/focus request.
+- IME EV_PREEDIT/EV_COMMIT payloads become ui.Input.Preedit/ui.Input.Commit via
+  HostEvent.ime_input before routing, so terminal and palette receive text without leaking
+  between destinations. nativeInjectKey maps Android key codes to Blood host keys for IME
+  deletion/Enter and the accessory bar (physical key encoding and modified keys stay in Blood).
+- The accessory bar is shown above the IME, translated by the IME inset, and reserves its 48dp
+  height in the bottom inset sent to Blood; it collapses to a small Keys chip and remembers that
+  preference. Kotlin never writes terminal bytes itself.
+- Cell metrics are refreshed through TerminalApp.sync_metrics_handle on Android frames so font
+  size, density and grid geometry stay consistent with the active Android font.
 - Back is delivered by the C host input queue (Escape/Quit policy); Kotlin hides the IME on Back
   when the soft keyboard is accepting text. Manifest disables predictive back callback so Back
   still reaches native.
@@ -60,8 +71,9 @@ Blood C23 NativeActivity host (vendored) -> Vulkan/ANativeWindow
   NativeActivity C host stub. Blood v0.0.22 also adds an optional Java BloodView/accessibility
   path, which this slice does not yet adopt.
 - IME: the focus View supplies an InputConnection that forwards composing/preedit/commit/delete/key
-  operations through the JNI bridge; soft keyboard is requested with REQ_WANTS_KEYBOARD. These
-  paths compile and are packaged in the APK but remain unverified on a physical arm64 device.
+  operations through the JNI bridge. The pipeline is covered by Blood headless tests through
+  ui.Input.Commit/Preedit; the latest Android wiring compiles and is packaged but still needs
+  physical-device verification.
 
 ## Build
 

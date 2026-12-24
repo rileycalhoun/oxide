@@ -46,7 +46,15 @@ class TerminalInputView(context: Context) : View(context) {
 
         override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
             val a = activity ?: return false
-            val bytes = (text ?: "").toString().toByteArray(StandardCharsets.UTF_8)
+            val s = (text ?: "").toString()
+            // Multi-line IMEs may commit the Enter key as a newline; route it through the
+            // keyboard encoder so palette activation and terminal Enter handling both match.
+            if (s == "\n" || s == "\r") {
+                lastComposing = ""
+                a.injectImeKeyTap(KeyEvent.KEYCODE_ENTER)
+                return true
+            }
+            val bytes = s.toByteArray(StandardCharsets.UTF_8)
             val wasComposing = lastComposing.isNotEmpty()
             lastComposing = ""
             a.imeCommit(bytes, wasComposing)
@@ -72,24 +80,33 @@ class TerminalInputView(context: Context) : View(context) {
         override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
             val a = activity ?: return false
             if (beforeLength > 0) {
-                for (i in 0 until beforeLength) {
-                    a.sendKey(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL))
-                    a.sendKey(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL))
-                }
+                for (i in 0 until beforeLength) a.injectImeKeyTap(KeyEvent.KEYCODE_DEL)
                 return true
             }
             if (afterLength > 0) {
-                for (i in 0 until afterLength) {
-                    a.sendKey(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_FORWARD_DEL))
-                    a.sendKey(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_FORWARD_DEL))
-                }
+                for (i in 0 until afterLength) a.injectImeKeyTap(KeyEvent.KEYCODE_FORWARD_DEL)
                 return true
             }
             return super.deleteSurroundingText(beforeLength, afterLength)
         }
 
+        override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean {
+            return deleteSurroundingText(beforeLength, afterLength)
+        }
+
+        override fun performEditorAction(editorAction: Int): Boolean {
+            val a = activity ?: return false
+            a.injectImeKeyTap(KeyEvent.KEYCODE_ENTER)
+            return true
+        }
+
         override fun sendKeyEvent(event: KeyEvent?): Boolean {
-            return if (event != null && activity != null) activity.sendKey(event) else super.sendKeyEvent(event)
+            val a = activity
+            if (event != null && a != null) {
+                a.injectImeKeyEvent(event)
+                return true
+            }
+            return super.sendKeyEvent(event)
         }
     }
 }

@@ -372,6 +372,49 @@ pub fn TerminalApp.on_frame_io(mut app: TerminalApp, mut sh: ui.Window)
 }
 
 
+/// Re-measure monospace cell metrics through a raw host handle (Android Surface path).
+pub fn TerminalApp.sync_metrics_handle(mut app: TerminalApp, handle: u64) needs { ui.WindowHost } {
+    if handle == 0u64 { return }
+    let font_pt = app.config.font_size
+    let defaults = app.metrics
+    let dm: [ui.DisplayMetrics; 1] = [ui.DisplayMetrics.zero()]
+    let backing: f32 = if ui.WindowHost.window_display(handle, mut dm) == 1u64
+        && std.f32.is_finite(dm[0u64].scale) && dm[0u64].scale > 0.0 { dm[0u64].scale } else { 1.0 }
+    let sample_bytes = std.bytes.of_str("MMMMMMMMMM")
+    let empty: [u8] = []
+    let sample_w = ui.WindowHost.measure_text(
+        handle, sample_bytes.view_of(), font_pt, ui.FACE_MONO.to_u64(), empty)
+    let cell_w = if std.f32.is_finite(sample_w) && sample_w >= 20.0 { sample_w / 10.0 } else { defaults.cell_w }
+    let fm: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    let fm_n = ui.WindowHost.font_metrics(handle, font_pt, ui.FACE_MONO.to_u64(), mut fm)
+    let ascent = fm[0u64]
+    let descent = fm[1u64]
+    let leading = fm[2u64]
+    let raw_h = ascent + descent + leading
+    let fm_ok = fm_n >= 4u64 && std.f32.is_finite(ascent) && std.f32.is_finite(descent)
+        && std.f32.is_finite(leading) && ascent > 0.0 && raw_h > 0.0
+    let next: ui.terminal.CellMetrics = if fm_ok {
+        let cell_h = if raw_h >= 8.0 { raw_h * 1.12 } else { defaults.cell_h }
+        ui.terminal.CellMetrics {
+            cell_w, cell_h, ascent, descent,
+            pad_x: defaults.pad_x, pad_y: defaults.pad_y, scale_factor: backing,
+        }
+    } else {
+        ui.terminal.CellMetrics { cell_w, scale_factor: backing, ..defaults }
+    }
+    if next != app.metrics || app.metrics_font_size != font_pt || app.metrics_scale != backing {
+        app.metrics = next
+        app.metrics_font_size = font_pt
+        app.metrics_scale = backing
+        for pid in 0..app.panes.len() {
+            if app.panes[pid].alive {
+                app.panes[pid].pane.set_metrics(next, font_pt)
+            }
+        }
+        update_all_layout(mut app)
+    }
+}
+
 /// Close all PTY sessions (Android/iOS close hook and desktop shutdown).
 pub fn TerminalApp.shutdown_io(mut app: TerminalApp) needs { pty.PtySys, std.os.Libc } {
     app.shutting_down = true

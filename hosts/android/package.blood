@@ -25,6 +25,7 @@ Package {
             "Java_com_rileycalhoun_oxide_terminal_MainActivity_nativeImeCommit",
             "Java_com_rileycalhoun_oxide_terminal_MainActivity_nativeImePreedit",
             "Java_com_rileycalhoun_oxide_terminal_MainActivity_nativeA11yAnnounce",
+            "Java_com_rileycalhoun_oxide_terminal_MainActivity_nativeInjectKey",
             "oxide_jni_*",
             "oxide_android_*",
         ]

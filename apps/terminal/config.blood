@@ -53,7 +53,7 @@ pub struct KeyBind {
 
 pub struct TerminalConfig {
     pub dark: bool = true
-    pub font_size: f32 = 13.0
+    pub font_size: f32 = 15.0
     pub scrollback_lines: u64 = 10000u64
     pub shell_integration: bool = true
     pub copy_on_select: bool = false
