@@ -129,6 +129,8 @@ oxide/
 ├── AGENTS.md                    # contributor/agent working rules
 ├── LICENSE
 ├── NOTICE
+├── .opencode/                   # repo-local Blood + graphify skills/plugins
+├── graphify-out/                # maintained knowledge graph (tracked graph + report)
 ├── docs/                        # GitHub Pages source
 │   ├── _config.yml
 │   ├── index.md

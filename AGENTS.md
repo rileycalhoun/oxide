@@ -9,7 +9,7 @@ in a state another engineer can pick up without archaeology.
 
 - Read `README.md` first, then the relevant page under `docs/`.
 - Blood compiler/repository checkout in this workspace: `../blood` (run from the
-  workspace root). Read `skills/blood/SKILL.md` in the Blood checkout before
+  workspace root). Read `.opencode/skills/blood/SKILL.md` (copied from Blood) before
   writing Blood code; load the `blood` agent skill when available.
 - Blood commands: `blood guide`, `blood map`, `blood show`,
   `blood check`, `blood test`, `blood lint`, `blood build`.
@@ -105,6 +105,23 @@ When Oxide needs production-grade cryptography or TLS:
 - Keep `README.md` as the concise repository overview; put deeper or
   user-facing pages in `docs/`. Avoid duplicating content unnecessarily; if
   sections overlap, update both together.
+
+## graphify
+
+This repository has a knowledge graph at `graphify-out/graph.json` and uses the
+repo-local graphify skill/plugin under `.opencode/`. The OpenCode `graphify-oxide`
+MCP server reads `graphify-out/graph.json`.
+
+- Before a codebase/architecture question, use graphify first:
+  `graphify query "<question>"`, or terse lookups (`graphify def NAME`,
+  `graphify outline FILE`, `graphify path A B`, `graphify explain X`).
+- After adding or changing repository content, run `graphify update .` to keep
+  the graph current (AST-only, no API cost), then commit
+  `graphify-out/graph.json` and `graphify-out/GRAPH_REPORT.md`.
+- `graphify-out/graph.json` is expected to be a large whole-file diff on each
+  rebuild; do not flag it as churn or skip the rebuild.
+- The `.opencode/plugins/graphify.js` gate blocks raw read/search tool calls in
+  this repo until a graphify lookup is run; that is expected.
 
 ## Working rules
 
