@@ -1,0 +1,19 @@
+# Blood build stores and caches
+.blood/
+
+# Native build outputs
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+*.so
+*.dylib
+*.a
+
+# Local app/build artifacts
+/build/
+/dist/
+.DS_Store
