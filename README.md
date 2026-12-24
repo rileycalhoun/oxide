@@ -3,7 +3,7 @@
 **A cross-platform app framework for [Blood](https://github.com/anomalyco/blood) — built on Blood's native UI.**
 
 > **Status:** private pre-alpha. Nothing is published or API-stable yet.
-> Oxide is planned to become open source; license and contribution terms are TBD.
+> Oxide is licensed under the Apache License 2.0; public release and contribution terms are TBD.
 
 Oxide is the application layer above Blood's existing `pkg/ui` framework. Blood's `ui` packages provide the native retained UI engine — layout, text, GPU rendering, focus, motion, accessibility, and platform surfaces. Oxide adds the pieces a real product needs on top of that:
 
@@ -173,6 +173,6 @@ Oxide's job is to make Blood pleasant for full applications without hiding Blood
 
 ## Status and license
 
-Oxide is private during pre-alpha development. A public release, license, and contribution guide are planned; until then there is no external support or compatibility commitment.
+Oxide is licensed under the [Apache License, Version 2.0](LICENSE). It remains private during pre-alpha development; a public release and contribution guide are planned, and there is no external support or compatibility commitment yet.
 
 Blood itself is MIT-licensed; see the [Blood repository](https://github.com/anomalyco/blood).
