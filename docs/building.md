@@ -38,7 +38,7 @@ blood test apps/terminal
 ./build/oxide test
 ~~~
 
-Expected: 14 terminal tests pass (headless, native engine), commands/checks pass.
+Expected: 18 terminal tests pass (headless, native engine), commands/checks pass.
 
 ## Android APK
 

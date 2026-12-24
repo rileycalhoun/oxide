@@ -10,14 +10,14 @@
         android:allowBackup="false"
         android:debuggable="true"
         android:extractNativeLibs="false"
-        android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
+        android:theme="@android:style/Theme.Material.NoActionBar">
         <activity
             android:name="com.rileycalhoun.oxide.terminal.MainActivity"
             android:exported="true"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale"
             android:enableOnBackInvokedCallback="false"
             android:windowSoftInputMode="adjustResize"
-            android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
+            android:theme="@android:style/Theme.Material.NoActionBar">
             <meta-data android:name="android.app.lib_name" android:value="oxide_terminal" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

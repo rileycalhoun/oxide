@@ -382,8 +382,12 @@ pub fn TerminalApp.sync_metrics_handle(mut app: TerminalApp, handle: u64) needs 
         && std.f32.is_finite(dm[0u64].scale) && dm[0u64].scale > 0.0 { dm[0u64].scale } else { 1.0 }
     let sample_bytes = std.bytes.of_str("MMMMMMMMMM")
     let empty: [u8] = []
-    let sample_w = ui.WindowHost.measure_text(
-        handle, sample_bytes.view_of(), font_pt, ui.FACE_MONO.to_u64(), empty)
+    // Measure at the same device-pixel size the Android text atlas rasterizes at, then convert
+    // back to logical points. This keeps cell_w equal to the renderer's own glyph advance even
+    // when Paint's hinted/linear advances do not scale perfectly linearly.
+    let sample_raw = ui.WindowHost.measure_text(
+        handle, sample_bytes.view_of(), font_pt * backing, ui.FACE_MONO.to_u64(), empty)
+    let sample_w = if std.f32.is_finite(sample_raw) && backing > 0.0 { sample_raw / backing } else { 0.0 }
     let cell_w = if std.f32.is_finite(sample_w) && sample_w >= 20.0 { sample_w / 10.0 } else { defaults.cell_w }
     let fm: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
     let fm_n = ui.WindowHost.font_metrics(handle, font_pt, ui.FACE_MONO.to_u64(), mut fm)
@@ -402,15 +406,20 @@ pub fn TerminalApp.sync_metrics_handle(mut app: TerminalApp, handle: u64) needs 
     } else {
         ui.terminal.CellMetrics { cell_w, scale_factor: backing, ..defaults }
     }
-    if next != app.metrics || app.metrics_font_size != font_pt || app.metrics_scale != backing {
+    let changed = next != app.metrics || app.metrics_font_size != font_pt || app.metrics_scale != backing
+    if changed {
         app.metrics = next
         app.metrics_font_size = font_pt
         app.metrics_scale = backing
-        for pid in 0..app.panes.len() {
-            if app.panes[pid].alive {
-                app.panes[pid].pane.set_metrics(next, font_pt)
-            }
+    }
+    let any = changed
+    for pid in 0..app.panes.len() {
+        if app.panes[pid].alive && (changed || app.panes[pid].pane.metrics != next) {
+            app.panes[pid].pane.set_metrics(next, font_pt)
+            any = true
         }
+    }
+    if any {
         update_all_layout(mut app)
     }
 }

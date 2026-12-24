@@ -163,6 +163,7 @@ test "command palette filters commands, executes toggle theme, and settings/keyb
     let _ = h.key(mut rt, ui.KeyIn.Enter, ui.Mods {})
     assert rt.state.config.dark == !before
     assert !rt.state.palette_open
+    assert rt.state.panes[0u64].pane.focused
     let _ = h.dispatch(mut rt, Msg.OpenSettings)
     assert rt.state.settings_open
     let _ = h.dispatch(mut rt, Msg.Execute(Action.ToggleCopyOnSelect))
@@ -209,6 +210,106 @@ test "palette owns IME text, preserves composition, and keeps selection visible"
     assert write_text(rt) == "echo"
   }
 
+test "palette bottom anchors to viewport and follows inset changes" {
+    let w: f32 = 390.0
+    let h: f32 = 760.0
+    let rt: oxide.app.Runtime<TerminalApp, Msg> = oxide.app.Runtime.new(TerminalApp.new(w, h), w, h)
+    let hh = oxide.test.Harness.new<Msg>(512u64, w, h)
+    rt.state.set_insets(0.0, 0.0, 0.0, 280.0)
+    let _ = hh.dispatch(mut rt, Msg.OpenPalette)
+    let root = ui.Id.root().child("term_app")
+    let card = root.child("palette_overlay").child("palette_card")
+    let c1 = hh.expect_rect(card)
+    let bottom1 = c1.y + c1.h
+    rt.state.set_insets(0.0, 0.0, 0.0, 0.0)
+    let _ = hh.dispatch(mut rt, Msg.Noop)
+    let c2 = hh.expect_rect(card)
+    let bottom2 = c2.y + c2.h
+    assert bottom1 > 460.0 && bottom1 < 472.0
+    assert bottom2 > 740.0 && bottom2 < 752.0
+  }
+
+test "overflow and settings sheets bottom-anchor with per-session metrics initialized" {
+    let w: f32 = 390.0
+    let h: f32 = 760.0
+    let rt: oxide.app.Runtime<TerminalApp, Msg> = oxide.app.Runtime.new(TerminalApp.new(w, h), w, h)
+    let hh = oxide.test.Harness.new<Msg>(512u64, w, h)
+    assert rt.state.panes[0u64].pane.metrics == rt.state.metrics
+    assert rt.state.panes[0u64].pane.font_size_pt == 15.0
+    rt.state.set_insets(0.0, 0.0, 0.0, 0.0)
+    let _ = hh.dispatch(mut rt, Msg.ToggleOverflow)
+    let root = ui.Id.root().child("term_app")
+    let oc = hh.expect_rect(root.child("overflow_overlay").child("overflow_card"))
+    let ob = oc.y + oc.h
+    assert ob > 740.0 && ob < 752.0
+    let _ = hh.dispatch(mut rt, Msg.OpenSettings)
+    let sc = hh.expect_rect(root.child("settings_overlay").child("settings_card"))
+    let sb = sc.y + sc.h
+    assert sb > 740.0 && sb < 752.0
+    rt.state.set_insets(0.0, 0.0, 0.0, 240.0)
+    let _ = hh.dispatch(mut rt, Msg.Noop)
+    let sc2 = hh.expect_rect(root.child("settings_overlay").child("settings_card"))
+    let sb2 = sc2.y + sc2.h
+    assert sb2 > 500.0 && sb2 < 516.0
+    let _ = hh.dispatch(mut rt, Msg.CloseOverlay)
+    let _ = hh.dispatch(mut rt, Msg.ToggleOverflow)
+    let oc2 = hh.expect_rect(root.child("overflow_overlay").child("overflow_card"))
+    let ob2 = oc2.y + oc2.h
+    assert ob2 > 500.0 && ob2 < 516.0
+    let _ = hh.dispatch(mut rt, Msg.CloseOverlay)
+    let _ = hh.dispatch(mut rt, Msg.Execute(Action.SplitRight))
+    assert rt.state.panes.len() == 2u64
+    for pid in 0..rt.state.panes.len() {
+        assert rt.state.panes[pid].pane.metrics == rt.state.metrics
+        assert rt.state.panes[pid].pane.font_size_pt == 15.0
+    }
+    let _ = hh.dispatch(mut rt, Msg.Execute(Action.NewTab))
+    let last = rt.state.panes.len() - 1u64
+    assert rt.state.panes[last].pane.metrics == rt.state.metrics
+    assert rt.state.panes[last].pane.font_size_pt == 15.0
+  }
+
+test "mobile session selector cycles sessions and keeps 48dp single-line buttons" {
+    let w: f32 = 390.0
+    let h: f32 = 760.0
+    let rt: oxide.app.Runtime<TerminalApp, Msg> = oxide.app.Runtime.new(TerminalApp.new(w, h), w, h)
+    let hh = oxide.test.Harness.new<Msg>(512u64, w, h)
+    let _ = hh.dispatch(mut rt, Msg.Execute(Action.NewTab))
+    let _ = hh.dispatch(mut rt, Msg.Execute(Action.NewTab))
+    assert rt.state.tabs.len() == 3u64
+    let _ = hh.dispatch(mut rt, Msg.Execute(Action.PrevTab))
+    let root = ui.Id.root().child("term_app")
+    let bar = root.child("term_content").child("term_tabbar")
+    let selector = hh.expect_rect(bar.child("tab_selector"))
+    assert selector.h >= 48.0 && selector.w >= 48.0
+    assert selector.x + selector.w <= w
+    let plus = hh.expect_rect(bar.child("tab_new"))
+    assert plus.h >= 48.0 && plus.w >= 48.0
+    let more = hh.expect_rect(bar.child("tab_more"))
+    assert more.x + more.w <= w
+    let before = rt.state.active_tab_index
+    let _ = hh.down(mut rt, selector.x + selector.w * 0.5, selector.y + selector.h * 0.5)
+    let _ = hh.up(mut rt, selector.x + selector.w * 0.5, selector.y + selector.h * 0.5)
+    assert rt.state.active_tab_index != before
+  }
+
+test "top toolbar sits below safe top and side insets" {
+    let w: f32 = 390.0
+    let h: f32 = 760.0
+    let rt: oxide.app.Runtime<TerminalApp, Msg> = oxide.app.Runtime.new(TerminalApp.new(w, h), w, h)
+    let hh = oxide.test.Harness.new<Msg>(512u64, w, h)
+    rt.state.set_insets(32.0, 40.0, 18.0, 24.0)
+    let _ = hh.dispatch(mut rt, Msg.Execute(Action.NewTab))
+    let root = ui.Id.root().child("term_app")
+    let bar_id = root.child("term_content").child("term_tabbar")
+    let bar = hh.expect_rect(bar_id)
+    assert bar.y >= 40.0
+    let tab_prev = hh.expect_rect(bar_id.child("tab_prev"))
+    assert tab_prev.x >= 32.0
+    let tab_more = hh.expect_rect(bar_id.child("tab_more"))
+    assert tab_more.x + tab_more.w <= w - 18.0
+  }
+
 test "narrow mobile layout keeps overlays and tab controls on screen" {
     let w: f32 = 390.0
     let h: f32 = 760.0
@@ -249,7 +350,7 @@ test "overflow menu reaches settings and preedit cancellation clears terminal co
     let _ = h.dispatch(mut rt, Msg.ToggleOverflow)
     assert rt.state.overflow_open && !rt.state.palette_open && !rt.state.settings_open
     let root = ui.Id.root().child("term_app")
-    let row = h.expect_rect(root.child("overflow_overlay").child("overflow_card").child("overflow_settings"))
+    let row = h.expect_rect(root.child("overflow_overlay").child("overflow_card").child("overflow_scroll").child("overflow_settings"))
     assert row.w > 0.0 && row.h >= 48.0
     let _ = h.dispatch(mut rt, Msg.OpenSettings)
     assert rt.state.settings_open && !rt.state.overflow_open

@@ -20,15 +20,18 @@ for Android and macOS.
 ## Slice 1 verified on this host
 
 - blood check on packages, terminal app, Android Blood entry, and Blood tool
-- blood test apps/terminal: 14 deterministic tests passing headlessly
+- blood test apps/terminal: 18 deterministic tests passing headlessly
 - Android APK built and signed at build/android/oxide-terminal-debug.apk (arm64-v8a, API 28+)
 - Android cdylib exports ANativeActivity_onCreate, Blood android ABI entries, and Kotlin JNI hooks
 
 ## Remaining verification / gaps
 
-- Earlier builds were launched on a physical Android 16 device (startup, tab bar, shell prompt);
-  the latest IME mapping, accessory-key toolbar, palette sheet and responsive layout changes are
-  covered by Blood headless tests and compiled here but still need physical-device verification.
+- Earlier builds were launched on a physical Android 16 device (startup, tab bar, shell prompt,
+  basic terminal typing). The round-2 status-bar/cutout inset handling, accessory-key bar overlay,
+  cursor/cell-width measurement, session selector and bottom-anchored sheets are compiled and
+  covered by Blood headless tests but still need physical-device verification.
+- Android emulator boot under software TCG in this environment is not available for interactive
+  verification; emulator/device CI remains planned.
 - Pinch-to-zoom, draggable selection handles, long-press contextual menus and recently-used
   palette ordering are not implemented yet.
 - macOS .app packaging cannot run on Linux (needs macOS/AppKit/Metal host toolchain); the Blood CLI

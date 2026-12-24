@@ -7,16 +7,23 @@ layout: default
 
 ## Android mobile controls
 
-- Top bar: active session title, compact numbered session switcher, + new session, Commands,
-  and More overflow (Settings, split right/down, close session, clear scrollback).
-- Command palette: responsive bottom sheet with prominent search, live composition preview,
-  Clear/Close controls, 44dp rows, result counter, and a sliding visible window that always keeps
-  the selected command inside the card. Unknown hints are hidden off macOS.
+- Top bar: single-line clipped session labels with centered 48dp pill buttons; narrow layouts use
+  a compact session selector ('<', 'N/M title', '>', '+', 'Cmd', 'More') while wide layouts show
+  numbered session pills with titles and stronger inactive contrast. The toolbar and content sit
+  below safe top/side insets for status bars, cutouts and navigation bars.
+- Command palette: bottom-anchored responsive sheet that repositions above the IME and drops to
+  the bottom when the keyboard dismisses; visually distinct search field, live composition
+  preview, centered Close/Clear buttons, left-aligned 48dp rows, result counter, and a sliding
+  visible window that keeps the selected command inside the card. Unknown hints are hidden off
+  macOS. Settings and More sheets share bottom anchoring and safe-area padding.
 - Accessory key bar: horizontally scrollable Esc/Tab/Ctrl/Alt/arrows/Home/End/PgUp/PgDn/Ins/Del,
-  Ctrl+C/Ctrl+D and symbols, with latch/lock modifiers, repeat on navigation keys, preserved IME
-  focus, and collapse to a Keys chip.
-- Terminal metrics refresh from Android font metrics/density; default font size is 15pt and can
-  be changed in Settings. Overlay padding respects system bars/IME insets.
+  Ctrl+C/Ctrl+D and symbols, overlaid above the IME with latch/lock modifiers, repeat on
+  navigation keys, preserved IME focus, and collapse to a Keys chip.
+- Back first dismisses the visible soft keyboard; once dismissed, Back closes an open overlay
+  before becoming terminal Escape.
+- Terminal metrics refresh from Android font metrics/density using the renderer's device-pixel
+  measurement geometry; new panes inherit current metrics. Default font size is 15pt and can be
+  changed in Settings. Overlay padding and bottom anchoring respect system bars/cutout/IME insets.
 
 apps/terminal is the first end-to-end Oxide app. It runs on Blood's terminal stack
 (pkg/vt, pkg/ui/terminal, pkg/pty) and uses oxide.app for state, messages, view, effects, and
@@ -46,9 +53,10 @@ lifecycle. It does not fork or duplicate terminal emulation/rendering.
   scrollback, toggles, and bind.<action>=<chord> keybinding overrides. Defaults cover new tab,
   close pane, split right/down, focus direction, next/prev/select tab, palette, settings, find,
   font size, prompt jumps, clear scrollback, quit.
-- **Theming/visuals:** Blood dark/light terminal palettes, themed tab bar with active accent and
-  control buttons, divider backgrounds, rounded palette/settings cards with overlay scrim, scrollbar
-  thumb, cursor styling from ui.terminal renderer, Flyweight-less simple chrome.
+- **Theming/visuals:** Blood dark/light terminal palettes, native Android status bar, themed top
+  bar with active accent, scrollable session selector and control pills, divider backgrounds,
+  rounded bottom-anchored palette/settings/overflow sheets with overlay scrim, scrollbar thumb,
+  cursor styling from ui.terminal renderer, Flyweight-less simple chrome.
 - **Kitty graphics:** direct Kitty image commands decode into PaneState media; on_frame_io uploads
   pending media via PaneState.sync_gpu_media(mut sh) and pane renderer draws placements. Kitty
   Unicode placeholders/custom glyphs are handled by the Blood stack.

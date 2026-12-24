@@ -11,9 +11,11 @@ NativeActivity host and a small JNI bridge. Kotlin is never used for terminal/ap
 ## Files
 
 - hosts/android/kotlin/.../MainActivity.kt — NativeActivity subclass: lifecycle/config callbacks,
-  WindowInsets listener, IME/InputConnection view, clipboard helpers, Back/key dispatch, a11y
-  announcement, and the horizontally scrollable terminal accessory-key bar above the IME
-  (Esc/Tab/Ctrl/Alt/arrows/navigation/symbols, latch/lock modifiers, repeat keys, 48dp targets).
+  window theme/status-bar setup, WindowInsets listener (system bars, navigation bars, display
+  cutout, IME), IME/InputConnection view, clipboard helpers, Back/key dispatch, a11y
+  announcement, and a full-window overlay hosting the horizontally scrollable terminal
+  accessory-key bar above the IME (Esc/Tab/Ctrl/Alt/arrows/navigation/symbols, latch/lock
+  modifiers, repeat keys, 48dp targets).
 - hosts/android/kotlin/.../TerminalInputView.kt — tiny non-drawing View hosting InputConnection,
   forwarding composing/commit/delete/key operations to native via JNI; supplies a non-null
   BaseInputConnection and accepts the host's DecorView IME request through
@@ -26,6 +28,8 @@ NativeActivity host and a small JNI bridge. Kotlin is never used for terminal/ap
   hosts/android/VENDORED.md.
 - hosts/android/ui_icons.h + other ui host ABI headers — vendored Blood v0.0.22 headers used by
   the C host.
+- hosts/android/AndroidManifest.xml — uses Theme.Material.NoActionBar (never Fullscreen) so
+  Android draws the native status bar; enables edge-to-edge layout explicitly in MainActivity.
 - hosts/android/main.blood — Blood Android entry: exports blood_android_open/close/event/snapshot,
   routes into ui.android.Surface with oxide.app Runtime, pumps local PTY I/O, syncs config
   snapshots, exports ANativeActivity_onCreate shim and JNI wrapper symbols.
@@ -44,9 +48,15 @@ Blood C23 NativeActivity host (vendored) -> Vulkan/ANativeWindow
 
 - Surface/ANativeWindow ownership remains with Blood's NativeActivity host callbacks; Kotlin never
   touches raw surface pointers.
-- Kotlin converts WindowInsets dp values and IME commits/preedit; C bridge validates active host
-  slot and calls the Blood Android event ABI on the UI thread. Inset events update ui.android
-  Surface insets and TerminalApp safe-area layout (top/bottom/left/right spacing).
+- Kotlin converts WindowInsets px values to dp and IME commits/preedit; C bridge validates active
+  host slot and calls the Blood Android event ABI on the UI thread. The inset listener combines
+  systemBars(), navigationBars/displayCutout() and IME insets (plus legacy displayCutout /
+  systemWindowInsets on API 28-29), takes the per-side maximum, adds the 48dp accessory-bar
+  reserve while the bar is visible, and refreshes from onResume/onWindowFocusChanged/global layout
+  as well as the inset listener so initial delivery and IME hide transitions are not missed.
+  Inset events update ui.android Surface insets and TerminalApp safe-area layout
+  (top/bottom/left/right spacing), keeping the entire top toolbar and terminal below the safe
+  drawing area in every orientation/cutout density.
 - android_event requests the keyboard through the Blood protocol editor budget: 1024 bytes
   while the palette is open, 4096 for terminal input, and 0 for settings/overflow so the IME hides.
   Manual dismissal remains sticky in the host until a terminal tap/focus request.
@@ -54,14 +64,21 @@ Blood C23 NativeActivity host (vendored) -> Vulkan/ANativeWindow
   HostEvent.ime_input before routing, so terminal and palette receive text without leaking
   between destinations. nativeInjectKey maps Android key codes to Blood host keys for IME
   deletion/Enter and the accessory bar (physical key encoding and modified keys stay in Blood).
-- The accessory bar is shown above the IME, translated by the IME inset, and reserves its 48dp
-  height in the bottom inset sent to Blood; it collapses to a small Keys chip and remembers that
-  preference. Kotlin never writes terminal bytes itself.
-- Cell metrics are refreshed through TerminalApp.sync_metrics_handle on Android frames so font
-  size, density and grid geometry stay consistent with the active Android font.
-- Back is delivered by the C host input queue (Escape/Quit policy); Kotlin hides the IME on Back
-  when the soft keyboard is accepting text. Manifest disables predictive back callback so Back
-  still reaches native.
+- The accessory bar lives in a full-window FrameLayout overlay above the NativeActivity surface
+  (and above other siblings), anchored with a bottom margin equal to the IME inset rather than a
+  translation, and reserves its 48dp height in the bottom inset sent to Blood. It becomes visible
+  as soon as the IME inset is non-zero, keeps IME focus on every key tap, collapses to a small
+  Keys chip and remembers that preference. Kotlin never writes terminal bytes itself.
+- Cell metrics are refreshed through TerminalApp.sync_metrics_handle on Android events. The
+  monospace sample is measured at the same device-pixel size the Android text atlas rasterizes at
+  and divided by display density, so cell width matches rendered glyph advance; new panes are
+  seeded with current metrics and stale panes are resynced. This keeps cursor, text, selection,
+  hit testing, wrapping and PTY dimensions on one grid.
+- Back is intercepted by the Activity dispatch first: when the soft keyboard is visible (or IME
+  accepts text), Kotlin hides it and consumes the Back down/up so one Back only dismisses the
+  keyboard. Once the keyboard is hidden, the next Back goes to the C host input queue
+  (Escape/overlay close policy). Manifest disables predictive back callback so Back still reaches
+  Kotlin/native dispatch.
 - Clipboard: terminal copy/selection effects and paste requests are synchronized between the
   runtime Host and Android ClipboardManager via the C/Kotlin JNI bridge; host-side tests verify the
   runtime Host write/paste handoff, and APK verification confirms the exported JNI symbols and dex
@@ -72,8 +89,9 @@ Blood C23 NativeActivity host (vendored) -> Vulkan/ANativeWindow
   path, which this slice does not yet adopt.
 - IME: the focus View supplies an InputConnection that forwards composing/preedit/commit/delete/key
   operations through the JNI bridge. The pipeline is covered by Blood headless tests through
-  ui.Input.Commit/Preedit; the latest Android wiring compiles and is packaged but still needs
-  physical-device verification.
+  ui.Input.Commit/Preedit and prior physical-device tests confirmed basic terminal typing; the
+  round-2 status-bar/cutout/accessory-bar/cursor-alignment changes compile and are headless-tested
+  but still need physical-device verification.
 
 ## Build
 

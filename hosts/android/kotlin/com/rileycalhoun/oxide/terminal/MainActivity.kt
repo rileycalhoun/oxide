@@ -17,7 +17,9 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.WindowInsets
+import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
@@ -35,6 +37,7 @@ import java.nio.charset.StandardCharsets
  */
 class MainActivity : NativeActivity() {
     private var inputView: TerminalInputView? = null
+    private var overlayRoot: FrameLayout? = null
     private var accessoryBar: LinearLayout? = null
     private var accessoryScroll: HorizontalScrollView? = null
     private var accessoryToggle: TextView? = null
@@ -46,6 +49,7 @@ class MainActivity : NativeActivity() {
     private var altLocked = false
     private var accessoryCollapsed = false
     private var accessoryVisible = false
+    private var swallowBackUp = false
 
     companion object {
         init {
@@ -61,11 +65,28 @@ class MainActivity : NativeActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        @Suppress("DEPRECATION")
+        window.attributes = window.attributes.apply {
+            layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            } else {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.setDecorFitsSystemWindows(false)
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility =
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+        }
         val decor = window.decorView
         decor.contentDescription = "Oxide terminal"
         decor.setOnApplyWindowInsetsListener { _, insets ->
-            forwardInsets(insets)
+            applySystemInsets(insets)
             insets
         }
         if (decor is ViewGroup) {
@@ -73,9 +94,17 @@ class MainActivity : NativeActivity() {
             val lp = ViewGroup.LayoutParams(1, 1)
             decor.addView(iv, lp)
             inputView = iv
-            if (decor is FrameLayout) buildAccessoryBar(decor)
+            buildAccessoryBar(decor)
         }
+        decor.viewTreeObserver.addOnGlobalLayoutListener { refreshInsets() }
         decor.requestApplyInsets()
+        decor.post { refreshInsets() }
+    }
+
+    private fun refreshInsets() {
+        val root = window?.decorView ?: return
+        val insets = root.rootWindowInsets ?: return
+        applySystemInsets(insets)
     }
 
     private fun requestKeyboard() {
@@ -93,17 +122,22 @@ class MainActivity : NativeActivity() {
         super.onResume()
         requestKeyboard()
         window.decorView.requestApplyInsets()
+        window.decorView.post { refreshInsets() }
         nativeA11yAnnounce("Oxide Terminal ready")
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) requestKeyboard()
+        if (hasFocus) {
+            requestKeyboard()
+            refreshInsets()
+        }
     }
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
         window.decorView.requestApplyInsets()
+        refreshInsets()
     }
 
     internal fun imeCommit(text: ByteArray, composed: Boolean) = nativeImeCommit(text, composed)
@@ -139,42 +173,80 @@ class MainActivity : NativeActivity() {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
 
-    private fun updateAccessoryBar(imeBottomPx: Int) {
+    private fun updateAccessoryBar(imeBottomPx: Int, safeLeftPx: Int, safeRightPx: Int) {
         val bar = accessoryBar ?: return
         val show = imeBottomPx > 0
         if (show != accessoryVisible) {
             accessoryVisible = show
             bar.visibility = if (show) View.VISIBLE else View.GONE
+            if (show) bar.bringToFront()
         }
-        if (show) bar.translationY = -imeBottomPx.toFloat()
+        val lp = bar.layoutParams as? FrameLayout.LayoutParams
+        val bottomMargin = if (show) imeBottomPx else 0
+        if (lp != null && lp.bottomMargin != bottomMargin) {
+            lp.bottomMargin = bottomMargin
+            bar.layoutParams = lp
+        }
+        val padL = dp(4) + safeLeftPx
+        val padR = dp(4) + safeRightPx
+        if (bar.paddingLeft != padL || bar.paddingRight != padR) {
+            bar.setPadding(padL, bar.paddingTop, padR, bar.paddingBottom)
+        }
     }
 
-    private fun forwardInsets(insets: WindowInsets) {
-        val d = resources.displayMetrics.density
+    private fun applySystemInsets(insets: WindowInsets) {
+        val d = resources.displayMetrics.density.takeIf { it > 0.01f } ?: 1.0f
+        val cutL: Int
+        val cutT: Int
+        val cutR: Int
+        val cutB: Int
+        val leftPx: Int
+        val topPx: Int
+        val rightPx: Int
+        val baseBottomPx: Int
+        val imePx: Int
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
-            val imePx = insets.getInsets(WindowInsets.Type.ime()).bottom
-            updateAccessoryBar(imePx)
-            val reserve = if (accessoryVisible) dp(48) else 0
-            nativeInsets(
-                (bars.left / d).toInt(),
-                (bars.top / d).toInt(),
-                (bars.right / d).toInt(),
-                ((bars.bottom + reserve) / d).toInt(),
-            )
+            val cut = insets.getInsets(WindowInsets.Type.displayCutout())
+            cutL = cut.left
+            cutT = cut.top
+            cutR = cut.right
+            cutB = cut.bottom
+            val bars = insets.getInsets(WindowInsets.Type.systemBars())
+            val ime = insets.getInsets(WindowInsets.Type.ime())
+            imePx = ime.bottom
+            leftPx = maxOf(bars.left, cutL, ime.left)
+            topPx = maxOf(bars.top, cutT, ime.top)
+            rightPx = maxOf(bars.right, cutR, ime.right)
+            baseBottomPx = maxOf(bars.bottom, cutB, imePx)
         } else {
             @Suppress("DEPRECATION")
+            val cut = insets.displayCutout
+            cutL = cut?.safeInsetLeft ?: 0
+            cutT = cut?.safeInsetTop ?: 0
+            cutR = cut?.safeInsetRight ?: 0
+            cutB = cut?.safeInsetBottom ?: 0
+            @Suppress("DEPRECATION")
             val rawBottom = insets.systemWindowInsetBottom
-            val imePx = if (rawBottom > dp(96)) rawBottom else 0
-            updateAccessoryBar(imePx)
-            val reserve = if (accessoryVisible) dp(48) else 0
-            nativeInsets(
-                (insets.systemWindowInsetLeft / d).toInt(),
-                (insets.systemWindowInsetTop / d).toInt(),
-                (insets.systemWindowInsetRight / d).toInt(),
-                ((rawBottom + reserve) / d).toInt(),
-            )
+            @Suppress("DEPRECATION")
+            val stableBottom = maxOf(insets.stableInsetBottom, cutB)
+            imePx = if (rawBottom > stableBottom) rawBottom else 0
+            @Suppress("DEPRECATION")
+            leftPx = maxOf(insets.systemWindowInsetLeft, cutL)
+            @Suppress("DEPRECATION")
+            topPx = maxOf(insets.systemWindowInsetTop, cutT)
+            @Suppress("DEPRECATION")
+            rightPx = maxOf(insets.systemWindowInsetRight, cutR)
+            baseBottomPx = maxOf(rawBottom, cutB)
         }
+        updateAccessoryBar(imePx, leftPx, rightPx)
+        val reserve = if (accessoryVisible) dp(48) else 0
+        fun toDp(px: Int): Int = Math.round(px / d)
+        nativeInsets(
+            toDp(leftPx),
+            toDp(topPx),
+            toDp(rightPx),
+            toDp(baseBottomPx + reserve),
+        )
     }
 
     private fun keyBackground(active: Boolean): GradientDrawable {
@@ -193,9 +265,11 @@ class MainActivity : NativeActivity() {
         v.typeface = Typeface.MONOSPACE
         v.setTextColor(Color.rgb(230, 237, 243))
         v.gravity = Gravity.CENTER
+        v.includeFontPadding = false
+        v.setSingleLine(true)
         v.minWidth = dp(44)
         v.minHeight = dp(44)
-        v.setPadding(dp(10), 0, dp(10), 0)
+        v.setPadding(dp(8), 0, dp(8), 0)
         v.isFocusable = false
         v.isFocusableInTouchMode = false
         v.isClickable = true
@@ -204,13 +278,6 @@ class MainActivity : NativeActivity() {
     }
 
     private fun bindKey(view: TextView, repeat: Boolean, action: () -> Unit) {
-        if (!repeat) {
-            view.setOnClickListener {
-                action()
-                inputView?.requestFocus()
-            }
-            return
-        }
         var pending: Runnable? = null
         view.setOnTouchListener { v, event ->
             when (event.actionMasked) {
@@ -218,14 +285,17 @@ class MainActivity : NativeActivity() {
                     v.isPressed = true
                     v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                     action()
-                    val runnable = object : Runnable {
-                        override fun run() {
-                            action()
-                            v.postDelayed(this, 60)
+                    if (repeat) {
+                        val runnable = object : Runnable {
+                            override fun run() {
+                                action()
+                                v.postDelayed(this, 60)
+                            }
                         }
+                        pending = runnable
+                        v.postDelayed(runnable, 360)
                     }
-                    pending = runnable
-                    v.postDelayed(runnable, 360)
+                    inputView?.requestFocus()
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -323,9 +393,18 @@ class MainActivity : NativeActivity() {
         accessoryToggle?.text = if (accessoryCollapsed) "Keys" else "Hide"
     }
 
-    private fun buildAccessoryBar(decor: FrameLayout) {
+    private fun buildAccessoryBar(decor: ViewGroup) {
         val prefs = getSharedPreferences("oxide_host", Context.MODE_PRIVATE)
         accessoryCollapsed = prefs.getBoolean("keys_collapsed", false)
+        val overlay = FrameLayout(this)
+        overlay.isClickable = false
+        overlay.isFocusable = false
+        overlay.clipChildren = false
+        overlay.clipToPadding = false
+        overlay.translationZ = 1000f
+        decor.addView(overlay, ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        overlayRoot = overlay
         val bar = LinearLayout(this)
         bar.orientation = LinearLayout.HORIZONTAL
         bar.gravity = Gravity.CENTER_VERTICAL
@@ -333,6 +412,11 @@ class MainActivity : NativeActivity() {
         bar.elevation = dp(6).toFloat()
         bar.setPadding(dp(4), 0, dp(4), 0)
         bar.visibility = View.GONE
+        bar.isFocusable = false
+        bar.isFocusableInTouchMode = false
+        bar.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        bar.isClickable = true
+        bar.setOnClickListener { inputView?.requestFocus() }
 
         val toggle = makeKey("Hide", "Toggle terminal accessory keys")
         toggle.textSize = 12f
@@ -365,13 +449,15 @@ class MainActivity : NativeActivity() {
         addKey(keys, "↓", "Down", KeyEvent.KEYCODE_DPAD_DOWN, true)
         addKey(keys, "↑", "Up", KeyEvent.KEYCODE_DPAD_UP, true)
         addKey(keys, "→", "Right", KeyEvent.KEYCODE_DPAD_RIGHT, true)
-        addKey(keys, "C", "Control C", KeyEvent.KEYCODE_C).setOnClickListener {
+        val cKey = addKey(keys, "C", "Control C", KeyEvent.KEYCODE_C)
+        bindKey(cKey, false) {
             injectAccessoryKeyTap(KeyEvent.KEYCODE_C, currentMods() or 1)
-            consumeMods(); inputView?.requestFocus()
+            consumeMods()
         }
-        addKey(keys, "D", "Control D", KeyEvent.KEYCODE_D).setOnClickListener {
+        val dKey = addKey(keys, "D", "Control D", KeyEvent.KEYCODE_D)
+        bindKey(dKey, false) {
             injectAccessoryKeyTap(KeyEvent.KEYCODE_D, currentMods() or 1)
-            consumeMods(); inputView?.requestFocus()
+            consumeMods()
         }
         addKey(keys, "Home", "Home", KeyEvent.KEYCODE_MOVE_HOME)
         addKey(keys, "End", "End", KeyEvent.KEYCODE_MOVE_END)
@@ -389,9 +475,10 @@ class MainActivity : NativeActivity() {
         addSymbol(keys, "&", "Ampersand", KeyEvent.KEYCODE_7)
         addSymbol(keys, "`", "Backtick", KeyEvent.KEYCODE_GRAVE)
 
-        decor.addView(bar, FrameLayout.LayoutParams(
+        overlay.addView(bar, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, dp(48), Gravity.BOTTOM))
         accessoryBar = bar
+        overlay.bringToFront()
         applyAccessoryCollapsed()
         refreshModifiers()
     }
@@ -424,11 +511,18 @@ class MainActivity : NativeActivity() {
     fun readClipboard(): String = String(hostReadClipboardBytes(), StandardCharsets.UTF_8)
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_DOWN) {
-            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
-            // Native C host receives Back as Escape first; it hides the keyboard through requests.
-            if (imm.isAcceptingText) {
-                imm.hideSoftInputFromWindow(window.decorView.windowToken, 0)
+        if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
+                // Back dismisses the soft keyboard before it becomes an Escape/Back to Blood.
+                if (accessoryVisible || imm.isAcceptingText) {
+                    imm.hideSoftInputFromWindow(window.decorView.windowToken, 0)
+                    swallowBackUp = true
+                    return true
+                }
+            } else if (event.action == KeyEvent.ACTION_UP && swallowBackUp) {
+                swallowBackUp = false
+                return true
             }
         }
         return super.dispatchKeyEvent(event)
