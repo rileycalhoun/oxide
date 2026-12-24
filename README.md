@@ -3,7 +3,8 @@
 **A cross-platform app framework for [Blood](https://github.com/anomalyco/blood) — built on Blood's native UI.**
 
 > **Status:** private pre-alpha. Nothing is published or API-stable yet.
-> Oxide is licensed under the Apache License 2.0; public release and contribution terms are TBD.
+> Oxide is licensed under the Apache License 2.0 (see [LICENSE](LICENSE) and [NOTICE](NOTICE)); public release and contribution terms are TBD.
+> Public documentation is being built now under [`docs/`](docs/) for GitHub Pages.
 
 Oxide is the application layer above Blood's existing `pkg/ui` framework. Blood's `ui` packages provide the native retained UI engine — layout, text, GPU rendering, focus, motion, accessibility, and platform surfaces. Oxide adds the pieces a real product needs on top of that:
 
@@ -18,7 +19,7 @@ Oxide is a **fresh Blood-native codebase**. It is not a port of, or compatible w
 
 ## Principles
 
-1. **100% Blood.** Framework, examples, and tooling are written in Blood. No new Rust, Kotlin, Swift, JavaScript, or C application code belongs in this repository. Native platform hosts are consumed from Blood's existing host packages; only the minimal platform configuration those hosts require is allowed here.
+1. **Blood-first.** Framework, examples, and tooling are written in Blood. No Rust, Kotlin, Swift, JavaScript, or C application/framework code belongs in this repository. Two narrow exceptions: minimal platform configuration/host glue required by Blood's existing native hosts, and isolated, reviewed Rust FFI bindings for audited cryptography/TLS when production crypto is required (Blood's own crypto/TLS is unaudited).
 2. **Built on `pkg/ui`, not a fork.** Oxide does not replace Blood's renderer, text shaper, layout engine, or event loop. It builds on public `ui` packages and proposes missing hooks upstream in Blood rather than forking private internals.
 3. **Cross-platform from day one.** Android, iOS, macOS, Windows, Linux, and Web (WebAssembly) are all first-class targets. Shared app code stays platform-agnostic; hosts provide safe areas, insets, IME, Back, lifecycle, and other native behavior. Hosts land incrementally, with Android as the active proving ground.
 4. **Effects over globals.** Platform access uses Blood's `needs` / `fails` / services / layers / `provide` model. Files, network, clock, clipboard, sharing, notifications, credentials, and pickers are declared capabilities that tests can replace with deterministic implementations.
@@ -101,7 +102,8 @@ Oxide will model platform capabilities as explicit Blood service contracts, incl
 - sharing, notifications, badges, and haptics;
 - secure credentials and preferences;
 - lifecycle, background/foreground, and state snapshots;
-- display metrics, insets, theme, locale, and accessibility settings.
+- display metrics, insets, theme, locale, and accessibility settings;
+- production cryptography/TLS via isolated, audited bindings or platform TLS (never Blood's unaudited crypto/TLS).
 
 Apps declare what they need; tests inject in-memory or deterministic providers.
 
@@ -124,10 +126,15 @@ These commands are a design target, not an existing CLI yet. The CLI itself will
 ```text
 oxide/
 ├── README.md
-├── docs/
+├── AGENTS.md                    # contributor/agent working rules
+├── LICENSE
+├── NOTICE
+├── docs/                        # GitHub Pages source
+│   ├── _config.yml
+│   ├── index.md
 │   ├── architecture.md
-│   ├── platform-notes.md
-│   └── contributing.md          # when public
+│   ├── roadmap.md
+│   └── security.md
 ├── pkg/
 │   ├── oxide/                   # facade
 │   ├── oxide.app/
@@ -150,7 +157,7 @@ This layout is a starting map, not a frozen contract.
 
 | Phase | Scope | State |
 | --- | --- | --- |
-| 0 — Foundations | Workspace/package layout, Blood revision pinning strategy, docs, facade, headless test skeleton | Starting |
+| 0 — Foundations | Workspace/package layout, Blood revision pinning strategy, docs, facade, headless test skeleton | In progress |
 | 1 — App core | `oxide.app` runtime/lifecycle, commands/effects, navigation, theme tokens, first components | Planned |
 | 2 — Platform hosts | Harden Android (insets/IME/Back/lifecycle/snapshot/APK), validate desktop/web/iOS paths | Planned |
 | 3 — Services & kit | Platform service contracts/adapters, component breadth, accessibility, adaptive layouts | Planned |
@@ -161,7 +168,7 @@ This layout is a starting map, not a frozen contract.
 
 - Replacing Blood's renderer, text engine, layout engine, or native host implementation.
 - Adding a second language or a JavaScript/WebView app runtime.
-- Shipping Rust/Kotlin/Swift/JS framework code in this repository.
+- Shipping general Rust/Kotlin/Swift/JS application or framework code in this repository. Only the isolated audited crypto/TLS binding exception above is permitted.
 - Compatibility with the archived Rune-based Oxide.
 - Supporting arbitrary OS/compiler versions outside Blood's own supported targets.
 
@@ -171,8 +178,18 @@ Oxide tracks Blood's public `std` and `pkg/ui` APIs and pins the Blood revision 
 
 Oxide's job is to make Blood pleasant for full applications without hiding Blood. App state is ordinary Blood data, effects are explicit, and platform behavior remains inspectable.
 
+## Security note
+
+Blood's own cryptography and TLS are pre-alpha and **unaudited** (`std.crypto`, BLAKE3 in `std.hash`, `pkg/tls`, `pkg/http/tls`, JWT/BLS/KZG/secp256k1/Merkle packages). Oxide must not use them for production secrets or network security, and must not describe them as audited. Where production crypto/TLS is needed, Oxide will expose narrow, isolated bindings to established audited libraries (or use platform TLS) and document their audit status and limitations. See [Security](docs/security.md).
+
+## Documentation
+
+- Planned public site: [https://rileycalhoun.github.io/oxide/](https://rileycalhoun.github.io/oxide/)
+- Source: [`docs/`](docs/) — maintained with the code and published by `.github/workflows/pages.yml` once the repository is public (GitHub Pages is unavailable on the current private-repo plan).
+- Contributing/agent rules: [`AGENTS.md`](AGENTS.md).
+
 ## Status and license
 
-Oxide is licensed under the [Apache License, Version 2.0](LICENSE). It remains private during pre-alpha development; a public release and contribution guide are planned, and there is no external support or compatibility commitment yet.
+Oxide is licensed under the [Apache License, Version 2.0](LICENSE); third-party and attribution notices live in [NOTICE](NOTICE). It remains private during pre-alpha development; a public release and contribution guide are planned, and there is no external support or compatibility commitment yet.
 
 Blood itself is MIT-licensed; see the [Blood repository](https://github.com/anomalyco/blood).

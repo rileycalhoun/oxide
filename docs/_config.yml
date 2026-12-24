@@ -1,0 +1,10 @@
+title: Oxide
+description: A cross-platform app framework for Blood, built on Blood's native UI.
+theme: minima
+markdown: kramdown
+baseurl: /oxide
+url: https://rileycalhoun.github.io
+header_pages:
+  - architecture.md
+  - roadmap.md
+  - security.md
