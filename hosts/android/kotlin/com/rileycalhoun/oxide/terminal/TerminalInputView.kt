@@ -3,8 +3,11 @@
 package com.rileycalhoun.oxide.terminal
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.view.KeyEvent
 import android.view.View
+import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputConnectionWrapper
@@ -23,7 +26,7 @@ class TerminalInputView(context: Context) : View(context) {
         outAttrs.inputType = EditorInfo.TYPE_CLASS_TEXT or
             EditorInfo.TYPE_TEXT_FLAG_NO_SUGGESTIONS or EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE
         outAttrs.imeOptions = EditorInfo.IME_ACTION_NONE or EditorInfo.IME_FLAG_NO_ENTER_ACTION
-        val base = super.onCreateInputConnection(outAttrs)
+        val base = super.onCreateInputConnection(outAttrs) ?: BaseInputConnection(this, false)
         return TerminalInputConnection(activity, base)
     }
 
@@ -32,6 +35,8 @@ class TerminalInputView(context: Context) : View(context) {
         base: InputConnection?,
     ) : InputConnectionWrapper(base, true) {
         private var lastComposing: String = ""
+
+        override fun getHandler(): Handler = Handler(Looper.getMainLooper())
 
         override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
             val a = activity ?: return false
