@@ -267,8 +267,8 @@ class MainActivity : NativeActivity() {
         v.gravity = Gravity.CENTER
         v.includeFontPadding = false
         v.setSingleLine(true)
-        v.minWidth = dp(44)
-        v.minHeight = dp(44)
+        v.minWidth = dp(48)
+        v.minHeight = dp(48)
         v.setPadding(dp(8), 0, dp(8), 0)
         v.isFocusable = false
         v.isFocusableInTouchMode = false
@@ -278,6 +278,13 @@ class MainActivity : NativeActivity() {
     }
 
     private fun bindKey(view: TextView, repeat: Boolean, action: () -> Unit) {
+        if (!repeat) {
+            view.setOnClickListener {
+                action()
+                inputView?.requestFocus()
+            }
+            return
+        }
         var pending: Runnable? = null
         view.setOnTouchListener { v, event ->
             when (event.actionMasked) {
@@ -351,7 +358,7 @@ class MainActivity : NativeActivity() {
         val b = makeKey(label, desc)
         bindKey(b, repeat) { performKey(code) }
         keys.addView(b, LinearLayout.LayoutParams(dp(48), LinearLayout.LayoutParams.MATCH_PARENT).apply {
-            setMargins(dp(2), dp(4), dp(2), dp(4))
+            setMargins(dp(2), 0, dp(2), 0)
         })
         return b
     }
@@ -359,8 +366,8 @@ class MainActivity : NativeActivity() {
     private fun addSymbol(keys: LinearLayout, label: String, desc: String, baseCode: Int) {
         val b = makeKey(label, desc)
         bindKey(b, false) { performSymbol(label, baseCode) }
-        keys.addView(b, LinearLayout.LayoutParams(dp(44), LinearLayout.LayoutParams.MATCH_PARENT).apply {
-            setMargins(dp(2), dp(4), dp(2), dp(4))
+        keys.addView(b, LinearLayout.LayoutParams(dp(48), LinearLayout.LayoutParams.MATCH_PARENT).apply {
+            setMargins(dp(2), 0, dp(2), 0)
         })
     }
 
@@ -384,7 +391,7 @@ class MainActivity : NativeActivity() {
         }
         if (ctrl) ctrlKey = b else altKey = b
         keys.addView(b, LinearLayout.LayoutParams(dp(54), LinearLayout.LayoutParams.MATCH_PARENT).apply {
-            setMargins(dp(2), dp(4), dp(2), dp(4))
+            setMargins(dp(2), 0, dp(2), 0)
         })
     }
 
@@ -427,7 +434,7 @@ class MainActivity : NativeActivity() {
             inputView?.requestFocus()
         }
         bar.addView(toggle, LinearLayout.LayoutParams(dp(54), LinearLayout.LayoutParams.MATCH_PARENT).apply {
-            setMargins(dp(2), dp(4), dp(2), dp(4))
+            setMargins(dp(2), 0, dp(2), 0)
         })
         accessoryToggle = toggle
 

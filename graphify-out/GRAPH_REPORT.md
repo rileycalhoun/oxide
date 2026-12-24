@@ -1,7 +1,7 @@
 # Graph Report - oxide  (2026-12-24)
 
 ## Corpus Check
-- 49 files · ~106,761 words
+- 49 files · ~106,771 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 43 file(s) not represented in the graph (top: .blood 34, (none) 3, .frag 2)
 - WARNING: 43 of 92 files seen (47%) have no supported extractor and are missing from this graph entirely. It may look complete while representing only part of the codebase.
@@ -12,7 +12,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `1c75973d`
+- Built from commit: `ce2e339c`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -226,7 +226,7 @@ Cohesion: 0.15
 Nodes (8): BloodAndroidFonts, _JavaVM, functions, _jmethodID, _JNIEnv, functions, JNIInvokeInterface_, JNINativeInterface_
 
 ## Knowledge Gaps
-- **62 isolated node(s):** `ctx`, `flags`, `scale`, `viewport_dp`, `band_counts` (+57 more)
+- **62 isolated node(s):** `band`, `clip`, `clip_radii`, `color`, `colored` (+57 more)
   These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 305 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
 - **11 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
@@ -235,7 +235,7 @@ _Questions this graph is uniquely positioned to answer:_
 
 - **Why does `ANativeWindow` connect `native_activity.c` to `AGENTS.md — Oxide`, `vulkan_android.c`, `jni.h`?**
   _High betweenness centrality (0.104) - this node is a cross-community bridge._
-- **What connects `ctx`, `flags`, `scale` to the rest of the system?**
+- **What connects `band`, `clip`, `clip_radii` to the rest of the system?**
   _62 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `Writing Blood` be split into smaller, more focused modules?**
   _Cohesion score 0.125 - nodes in this community are weakly interconnected._
