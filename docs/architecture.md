@@ -50,8 +50,9 @@ Names are provisional until packages land.
 ## Principles
 
 1. **Blood-first:** framework, examples, and tooling are Blood. No Rust,
-   Kotlin, Swift, JavaScript, or C app/framework layers. Limited exceptions:
-   minimal host configuration required by Blood's native hosts, and isolated
+   Swift, JavaScript, or C app/framework layers. Limited exceptions: a thin
+   Kotlin Android host (platform lifecycle/input/IME/a11y), minimal host
+   configuration/JNI glue required by Blood's native hosts, and isolated
    audited Rust FFI bindings for production crypto/TLS when needed.
 2. **Build on `pkg/ui`, not a fork:** no duplicate renderer, text shaper, layout
    engine, or event loop. Missing capabilities belong upstream in Blood.

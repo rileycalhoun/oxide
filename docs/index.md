@@ -27,6 +27,7 @@ Oxide.
 ## Explore
 
 - [Architecture](architecture.html) — how Oxide sits on Blood's `pkg/ui`
+- [Android host](android-host.html) — why the Android host layer is Kotlin
 - [Roadmap](roadmap.html) — phased plan from foundations to public release
 - [Security](security.html) — crypto/TLS posture and the audited-binding exception
 - [Repository README](https://github.com/rileycalhoun/oxide#readme)

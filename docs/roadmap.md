@@ -12,7 +12,7 @@ to change; priorities are updated here as work lands.
 | --- | --- | --- |
 | 0 — Foundations | Workspace/package layout, Blood revision pinning, docs, facade, test skeleton | In progress |
 | 1 — App core | `oxide.app` runtime/lifecycle, commands/effects, navigation, theme tokens, core components | Planned |
-| 2 — Platform hosts | Harden Android (insets/IME/Back/lifecycle/snapshot/APK); validate desktop/web/iOS paths | Planned |
+| 2 — Platform hosts | Kotlin Android host (insets/IME/Back/lifecycle/snapshot/APK); validate desktop/web/iOS paths | Planned |
 | 3 — Services & kit | Platform service contracts/adapters, component breadth, accessibility, adaptive layouts | Planned |
 | 4 — Dev tools | `oxide` CLI, headless snapshots/tree dumps, packaging, examples/gallery | Planned |
 | 5 — Public release | Stabilize contracts, docs, license/NOTICE review, CI, release process | Planned |

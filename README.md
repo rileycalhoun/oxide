@@ -19,7 +19,7 @@ Oxide is a **fresh Blood-native codebase**. It is not a port of, or compatible w
 
 ## Principles
 
-1. **Blood-first.** Framework, examples, and tooling are written in Blood. No Rust, Kotlin, Swift, JavaScript, or C application/framework code belongs in this repository. Two narrow exceptions: minimal platform configuration/host glue required by Blood's existing native hosts, and isolated, reviewed Rust FFI bindings for audited cryptography/TLS when production crypto is required (Blood's own crypto/TLS is unaudited).
+1. **Blood-first.** Framework, examples, tooling, and all shared logic are written in Blood. Kotlin is used only for the thin Android platform host (Activity/View lifecycle, surfaces, input/IME, accessibility, clipboard, intents, pickers) because Kotlin/Java are Android's official languages and Kotlin is Google's recommended language for Android apps. Two other narrow exceptions: minimal platform config/host glue required by Blood's native hosts, and isolated reviewed Rust FFI bindings for audited cryptography/TLS when production crypto is required (Blood's own crypto/TLS is unaudited). No Kotlin/Rust app or framework logic.
 2. **Built on `pkg/ui`, not a fork.** Oxide does not replace Blood's renderer, text shaper, layout engine, or event loop. It builds on public `ui` packages and proposes missing hooks upstream in Blood rather than forking private internals.
 3. **Cross-platform from day one.** Android, iOS, macOS, Windows, Linux, and Web (WebAssembly) are all first-class targets. Shared app code stays platform-agnostic; hosts provide safe areas, insets, IME, Back, lifecycle, and other native behavior. Hosts land incrementally, with Android as the active proving ground.
 4. **Effects over globals.** Platform access uses Blood's `needs` / `fails` / services / layers / `provide` model. Files, network, clock, clipboard, sharing, notifications, credentials, and pickers are declared capabilities that tests can replace with deterministic implementations.
@@ -77,7 +77,7 @@ All targets are designed in from the start; support lands behind the same app-fa
 
 | Target | Host foundation | Status |
 | --- | --- | --- |
-| Android (arm64 first) | Blood `ui.android` + `NativeActivity` host | Active proving ground |
+| Android (arm64 first) | Blood UI runtime + Kotlin Activity/View host + JNI bridge | Active proving ground |
 | iOS | Blood `ui.ios` + UIKit surface | Planned |
 | macOS | Blood `ui` AppKit/Metal host | Planned |
 | Windows | Blood `ui` Win32/D3D12 host | Planned |
@@ -145,6 +145,8 @@ oxide/
 │   ├── oxide.kit/
 │   ├── oxide.platform/
 │   └── oxide.test/
+├── hosts/
+│   └── android/                 # Kotlin Android host (platform layer only)
 ├── examples/
 │   └── hello/
 ├── apps/
@@ -170,7 +172,7 @@ This layout is a starting map, not a frozen contract.
 
 - Replacing Blood's renderer, text engine, layout engine, or native host implementation.
 - Adding a second language or a JavaScript/WebView app runtime.
-- Shipping general Rust/Kotlin/Swift/JS application or framework code in this repository. Only the isolated audited crypto/TLS binding exception above is permitted.
+- Shipping general Rust/Kotlin/Swift/JS application or framework code in this repository. Only the Kotlin Android host layer and isolated audited crypto/TLS Rust binding exceptions above are permitted.
 - Compatibility with the archived Rune-based Oxide.
 - Supporting arbitrary OS/compiler versions outside Blood's own supported targets.
 

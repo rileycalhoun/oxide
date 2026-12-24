@@ -25,11 +25,18 @@ in a state another engineer can pick up without archaeology.
 
 - **Blood-first.** Framework, examples, and tooling are written in Blood. Do
   not add Rust, Kotlin, Swift, JavaScript, or C application/framework code.
-- **Two narrow exceptions only:**
-  1. Minimal platform configuration or host glue required by Blood's existing
-     native hosts (for example an Android manifest or host entry shim). Keep it
+- **Three narrow exceptions only:**
+  1. **Kotlin for the Android host layer.** Android's Activity/View lifecycle,
+     surfaces, input/IME, accessibility, clipboard, intents, pickers, haptics,
+     and permissions live in a thin Kotlin host under `hosts/android/`. Kotlin
+     must not contain app state, layout, rendering, navigation, theming, or
+     business logic. See **Android host (Kotlin)** below and
+     `docs/android-host.md`.
+  2. Minimal platform configuration or host glue required by Blood's existing
+     native hosts on other platforms (for example an Android manifest, a small
+     JNI/C bridge for `ANativeWindow`/callbacks, or a host entry shim). Keep it
      thin, documented, and isolated.
-  2. Isolated, reviewed Rust FFI bindings for **audited** cryptography/TLS or
+  3. Isolated, reviewed Rust FFI bindings for **audited** cryptography/TLS or
      other security-critical native libraries when Blood's own implementation
      is not production-ready. See **Security and crypto/TLS** below.
 - **Build on `pkg/ui`, not a fork.** Oxide owns app-level APIs: runtime,
@@ -58,6 +65,24 @@ in a state another engineer can pick up without archaeology.
 - **NOTICE discipline.** Update `NOTICE` when adding third-party code, assets,
   or Rust/FFI bindings that carry attribution or NOTICE requirements. Never use
   `NOTICE` to add restrictions to the Apache-2.0 license.
+
+## Android host (Kotlin)
+
+Oxide deliberately uses Kotlin for the Android platform host because Kotlin and
+Java are Android's official languages and Kotlin is Google's recommended
+language for Android apps. Keep the boundary strict:
+
+- Put Kotlin host sources under `hosts/android/` and keep them focused on
+  Android framework integration only.
+- Communicate with Blood through a narrow JNI/C ABI bridge. Validate handles,
+  thread affinity, and lifecycle transitions at that boundary.
+- Do not put Blood app/framework logic, layout, styles, navigation, or domain
+  code in Kotlin.
+- Any minimal C/JNI helper needed for Android-native entry points
+  (`ANativeWindow`, callbacks, `JNI_OnLoad`) must stay tiny and documented.
+- Keep AndroidX/third-party Kotlin dependencies out unless reviewed and recorded
+  in `NOTICE`.
+- Update `docs/android-host.md` whenever the host boundary changes.
 
 ## Security and crypto/TLS
 
