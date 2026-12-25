@@ -9,7 +9,7 @@ All project tooling is driven by the Blood-written CLI in tools/oxide/main.blood
 
 ## Prerequisites
 
-- Blood 0.0.22 compiler (pinned by workspace.blood; `blood toolchain install 0.0.22`
+- Blood 0.0.23 compiler (pinned by workspace.blood; `blood toolchain install 0.0.23`
   downloads it). Set BLOOD_CC to a host C compiler/wrapper able to link Blood native test
   binaries (for example a clang wrapper).
 - Android builds: ANDROID_HOME/ANDROID_SDK_ROOT with build-tools (37.0.0 or set

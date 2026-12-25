@@ -161,7 +161,8 @@ fn sync_android_host(mut rt: oxide.app.Runtime<terminal.TerminalApp, terminal.Ms
         let _ = OxideJniBridge.clipboard_write(handle, bytes.view_of())
     }
     if rt.host.paste_requested() {
-        let empty: [u8] = []
+        let empty_buf = std.buf.filled<u8>(1u64, 0u8)
+        let empty = std.buf.slice_mut<u8>(mut empty_buf, 0u64, 0u64)
         let total = OxideJniBridge.clipboard_read(handle, mut empty)
         if total == 0u64 {
             rt.host.set_clipboard("")

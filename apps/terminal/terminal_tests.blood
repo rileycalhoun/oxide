@@ -371,7 +371,7 @@ test "Kitty and DEC Sixel graphics decode through Blood vt/ui.terminal" {
     assert rt.state.panes[0u64].pane.has_pending_media_sync()
     let _ = h.step(mut rt)
     assert h.shell.presented > 0u64
-    // Pinned Blood v0.0.22 decodes DEC Sixel DCS into the Kitty graphics store.
+    // Pinned Blood v0.0.23 decodes DEC Sixel DCS into the Kitty graphics store.
     feed(mut rt, 0u64, "\x1b[2;2H\x1bP0;1;0q#1;2;100;0;0#1@@\x1b\\", 2_000_000u64)
     assert rt.state.panes[0u64].pane.term.kitty_image_count() == 2u64
     assert rt.state.panes[0u64].pane.has_pending_media_sync()
@@ -512,4 +512,31 @@ test "background tab title updates from inactive pane OSC title" {
     assert rt.state.panes[inactive].title == "build"
     assert rt.state.tabs[1u64].title == "build"
     assert rt.state.tabs[0u64].title == "Terminal"
+}
+
+test "overlay card controls remain clickable" {
+    let (rt, h) = boot()
+    let _ = h.dispatch(mut rt, Msg.FocusRoot)
+    let root = ui.Id.root().child("term_app")
+    let _ = h.dispatch(mut rt, Msg.OpenPalette)
+    let close = h.expect_rect(root.child("palette_overlay").child("palette_card").child("palette_header").child("palette_close"))
+    let _ = h.down(mut rt, close.x + close.w * 0.5, close.y + close.h * 0.5)
+    let _ = h.up(mut rt, close.x + close.w * 0.5, close.y + close.h * 0.5)
+    assert !rt.state.palette_open
+    let _ = h.dispatch(mut rt, Msg.ToggleOverflow)
+    let row = h.expect_rect(root.child("overflow_overlay").child("overflow_card").child("overflow_scroll").child("overflow_settings"))
+    let _ = h.down(mut rt, row.x + row.w * 0.5, row.y + row.h * 0.5)
+    let _ = h.up(mut rt, row.x + row.w * 0.5, row.y + row.h * 0.5)
+    assert rt.state.settings_open
+    let set_close = h.expect_rect(root.child("settings_overlay").child("settings_card").child("settings_footer").child("set_close"))
+    let _ = h.down(mut rt, set_close.x + set_close.w * 0.5, set_close.y + set_close.h * 0.5)
+    let _ = h.up(mut rt, set_close.x + set_close.w * 0.5, set_close.y + set_close.h * 0.5)
+    assert !rt.state.settings_open
+}
+
+test "OSC 52 system clipboard copy updates host clipboard" {
+    let (rt, h) = boot()
+    feed(mut rt, 0u64, "]52;c;d29ybGQ=", 1_000_000u64)
+    let _ = h.dispatch(mut rt, Msg.Noop)
+    assert rt.host.clipboard == "world"
 }

@@ -43,8 +43,8 @@ for Android and macOS.
   palette ordering are not implemented yet.
 - macOS .app packaging cannot run on Linux (needs macOS/AppKit/Metal host toolchain); the Blood CLI
   command and Info.plist bundle layout are implemented for execution on macOS.
-- Pinned Blood v0.0.22 package blockers and upstream notes are listed in
-  [Terminal slice 1](terminal.html) and [Building](building.html).
+- Pinned Blood v0.0.23 package blockers/upstream notes (and the still-v0.0.22 vendored Android
+  host files) are listed in [Terminal slice 1](terminal.html) and [Building](building.html).
 
 ## Not planned for slice 1
 

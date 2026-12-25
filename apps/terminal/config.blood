@@ -327,6 +327,7 @@ pub fn key_token(key: ui.KeyIn) -> str {
         .Enter => "enter"
         .Escape => "escape"
         .Backspace => "backspace"
+        .Insert => "insert"
         .Space => "space"
         .Delete => "delete"
         .Home => "home"

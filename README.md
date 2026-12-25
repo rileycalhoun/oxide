@@ -41,8 +41,8 @@ packaging tooling.
 | terminal.android | hosts/android | Android NativeActivity entry, vendored Blood Android C host, Kotlin Activity/View host, narrow JNI bridge |
 | oxide.tool | tools/oxide | Blood-written CLI: test, build-android, build-mac, run-linux |
 
-Workspace manifests pin Blood through package.lock and workspace.blood (Blood v0.0.22 release
-packages; compiler checked with blood 0.0.22). All new source files carry Apache-2.0 SPDX headers.
+Workspace manifests pin Blood through package.lock and workspace.blood (Blood v0.0.23 release
+packages; compiler checked with blood 0.0.23). All new source files carry Apache-2.0 SPDX headers.
 
 ## Terminal app
 
@@ -73,10 +73,10 @@ The app in apps/terminal uses Blood's terminal stack directly (no duplicated ter
   bottom reserve only while expanded.
 
 Known gaps and upstream Blood blockers are recorded in [docs/terminal.md](docs/terminal.md).
-Most notable: standard OSC 52 is still pass-through in pinned Blood v0.0.22, while DEC Sixel
-decoding into the Kitty store is included and tested. On Android, settings load from the Activity
-saved-state snapshot rather than the config file, and config-file keybinding overrides are not
-available yet.
+Most notable: OSC 52 system-clipboard copy is handled by Blood v0.0.23 (clipboard read queries
+are not answered yet), while DEC Sixel decoding into the Kitty store is included and tested. On
+Android, settings load from the Activity saved-state snapshot rather than the config file, and
+config-file keybinding overrides are not available yet.
 
 ## Testing
 
@@ -96,10 +96,10 @@ and the same pure runtime is exported by the Android cdylib.
 
 ## Building and packaging
 
-Blood CLI tool (built in Blood; workspace.blood pins toolchain 0.0.22):
+Blood CLI tool (built in Blood; workspace.blood pins toolchain 0.0.23):
 
 ~~~sh
-blood toolchain install 0.0.22     # once per machine (auto-installs from the pin)
+blood toolchain install 0.0.23     # once per machine (auto-installs from the pin)
 BLOOD_CC="${BLOOD_CC:-clang}" blood build --dev oxide.tool.main -o build/oxide
 ./build/oxide test
 ./build/oxide build-android
@@ -147,21 +147,24 @@ hosts are intentionally out of scope for slice 1.
 
 ## Upstream Blood changes and gaps
 
-No changes were made inside the Blood checkout for this slice. package.lock pins Blood v0.0.22
-release packages (commit 0d07ddcf89721ce27cff19f8a346029fc0f28937) and workspace.blood pins
-compiler toolchain 0.0.22. DEC Sixel decoding into the Kitty store is included in v0.0.22 and
-covered by the terminal tests. Remaining upstream notes from this slice:
+No changes were made inside the Blood checkout for this slice. package.lock pins Blood v0.0.23
+release packages (commit f3fc22cb0beab5bef698feaf274a7d472deb61af) and workspace.blood pins
+compiler toolchain 0.0.23. DEC Sixel decoding into the Kitty store is included and covered by the
+terminal tests. The vendored Android host files under hosts/android/ are still the v0.0.22 copies
+recorded in hosts/android/VENDORED.md; re-vendoring from v0.0.23 and an Android rebuild/device
+check remain. Remaining upstream notes from this slice:
 
-1. pkg/vt: parse standard OSC 52 clipboard read/write and emit a clipboard event (still
-   pass-through in v0.0.22; iTerm2 OSC 1337 Copy and Kitty 5528/5522 events work).
+1. OSC 52: Blood v0.0.23 decodes standard OSC 52 system-clipboard writes into PaneAction.CopyText
+   (covered by the terminal tests); OSC 52 clipboard read/paste queries still surface as
+   PaneAction.OscExt and the app does not answer them yet.
 2. Build: link dependency C sources for --target android-arm64 (pty.c is vendored into
    hosts/android/android/host as documented local glue) and simplify the local
    ANativeActivity_onCreate shim when the vendored host layout allows it.
-3. Android host: v0.0.22 adds an optional Java BloodView/BloodEditor/BloodAccessibility path and
-   new host ABI for fonts/images; this slice vendors the updated v0.0.22 NativeActivity C host
-   and retains Kotlin NativeActivity/JNI glue for IME, insets and clipboard. Full accessibility
-   node projection and the new gesture/font/image host paths are not yet wired in this slice,
-   and device execution is unverified here.
+3. Android host: the vendored host is from v0.0.22, which adds an optional Java
+   BloodView/BloodEditor/BloodAccessibility path and new host ABI for fonts/images; this slice
+   vendors that NativeActivity C host and retains Kotlin NativeActivity/JNI glue for IME, insets
+   and clipboard. Full accessibility node projection and the new gesture/font/image host paths
+   are not yet wired in this slice, and device execution is unverified here.
 4. Terminal pane serialization for cross-process snapshot restore is not exposed by PaneState;
    Android snapshots persist config only.
 

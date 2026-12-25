@@ -318,6 +318,7 @@ fn key_to_vt(key: ui.KeyIn, mods: vt.KeyMods, text: str) -> Option<vt.Key> {
         .Enter => Option<vt.Key>.Some(vt.Key.Enter)
         .Escape => Option<vt.Key>.Some(vt.Key.Escape)
         .Backspace => Option<vt.Key>.Some(vt.Key.Backspace)
+        .Insert => Option<vt.Key>.Some(vt.Key.Insert)
         .Space => Option<vt.Key>.Some(vt.Key.Char(32u32))
         .Delete => Option<vt.Key>.Some(vt.Key.Delete)
         .Home => Option<vt.Key>.Some(vt.Key.Home)
@@ -1345,7 +1346,7 @@ fn draw_palette(s: TerminalApp, theme: ui.terminal.Theme, dark: bool, mut v: ui.
     let overlay_st = v.style(ui.Style {
         bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, if dark { 0.55 } else { 0.32 })),
         overlay: true,
-        blocks_input: true,
+        blocks_input: false,
         pad: ui.Insets {
             left: 12.0 + s.inset_left,
             top: 12.0 + s.inset_top,
@@ -1467,6 +1468,14 @@ fn draw_palette(s: TerminalApp, theme: ui.terminal.Theme, dark: bool, mut v: ui.
             }
         }
     }
+    // The scrim is an input-handling hit target so pointer input cannot fall through to the
+    // tab bar or terminal behind the sheet; card controls remain hit-tested children.
+    v.on_input(|move ev| {
+        match ev.kind {
+            .Down { .. } | .Up { .. } | .Move | .Wheel { .. } => .Send(Msg.Noop),
+            _ => .Pass,
+        }
+    })
 }
 
 fn draw_overflow(s: TerminalApp, theme: ui.terminal.Theme, dark: bool, mut v: ui.View<Msg>) {
@@ -1474,7 +1483,7 @@ fn draw_overflow(s: TerminalApp, theme: ui.terminal.Theme, dark: bool, mut v: ui
     let overlay_st = v.style(ui.Style {
         bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, if dark { 0.55 } else { 0.32 })),
         overlay: true,
-        blocks_input: true,
+        blocks_input: false,
         pad: ui.Insets {
             left: 12.0 + s.inset_left,
             top: 12.0 + s.inset_top,
@@ -1532,6 +1541,12 @@ fn draw_overflow(s: TerminalApp, theme: ui.terminal.Theme, dark: bool, mut v: ui
             }
         }
     }
+    v.on_input(|move ev| {
+        match ev.kind {
+            .Down { .. } | .Up { .. } | .Move | .Wheel { .. } => .Send(Msg.Noop),
+            _ => .Pass,
+        }
+    })
 }
 
 fn draw_settings(s: TerminalApp, theme: ui.terminal.Theme, dark: bool, mut v: ui.View<Msg>) {
@@ -1540,7 +1555,7 @@ fn draw_settings(s: TerminalApp, theme: ui.terminal.Theme, dark: bool, mut v: ui
     let overlay_st = v.style(ui.Style {
         bg: .Some(backdrop),
         overlay: true,
-        blocks_input: true,
+        blocks_input: false,
         pad: ui.Insets {
             left: 12.0 + s.inset_left,
             top: 12.0 + s.inset_top,
@@ -1621,6 +1636,12 @@ fn draw_settings(s: TerminalApp, theme: ui.terminal.Theme, dark: bool, mut v: ui
             }
         }
     }
+    v.on_input(|move ev| {
+        match ev.kind {
+            .Down { .. } | .Up { .. } | .Move | .Wheel { .. } => .Send(Msg.Noop),
+            _ => .Pass,
+        }
+    })
 }
 
 fn pane_input_msg(pane_id: u64, ev: ui.InputEvent) -> ui.Reply<Msg> {
