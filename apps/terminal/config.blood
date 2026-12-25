@@ -169,7 +169,7 @@ pub fn action_hint(a: Action) -> str {
     match a {
         .NewTab => "cmd+t"
         .ClosePane => "cmd+w"
-        .CloseTab => "cmd+w"
+        .CloseTab => ""
         .SplitRight => "cmd+d"
         .SplitDown => "cmd+shift+d"
         .FocusLeft => "cmd+alt+left"

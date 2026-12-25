@@ -20,7 +20,7 @@ for Android and macOS.
 ## Slice 1 verified on this host
 
 - blood check on packages, terminal app, Android Blood entry, and Blood tool
-- blood test apps/terminal: 18 deterministic tests passing headlessly
+- blood test apps/terminal: full deterministic terminal test suite passing headlessly
 - Android APK built and signed at build/android/oxide-terminal-debug.apk (arm64-v8a, API 28+)
 - Android cdylib exports ANativeActivity_onCreate, Blood android ABI entries, and Kotlin JNI hooks
 - Android 15 x86_64 ATD emulator runtime check of a temporary x86_64 test build from the same
@@ -32,7 +32,8 @@ for Android and macOS.
 
 ## Remaining verification / gaps
 
-- The release artifact is arm64-v8a; physical-device/arm64 smoke verification remains. Android
+- The built APK is debug-signed and arm64-v8a; release signing/non-debuggable manifest and
+  physical-device/arm64 smoke verification remain. Android
   runtime verification used a temporary x86_64 test build on an AOSP ATD image, which omits
   SystemUI, so native status-bar icons were not drawn; safe-area/status-bar inset handling was
   exercised through WindowInsets and display-cutout emulation instead.

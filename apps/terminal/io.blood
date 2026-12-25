@@ -319,11 +319,12 @@ pub fn TerminalApp.pump_io(mut app: TerminalApp) needs { pty.PtySys, std.os.Libc
 pub fn TerminalApp.on_frame_io(mut app: TerminalApp, mut sh: ui.Window)
     needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs }
 {
+    // Save before the shutdown early return so final config changes survive window close.
+    app.save_config_if_dirty()
     if app.shutting_down {
         close_all_sessions(mut app)
         return
     }
-    app.save_config_if_dirty()
     let font_pt = app.config.font_size
     let defaults = app.metrics
     let backing: f32 = match sh.window_display() {
@@ -453,12 +454,16 @@ fn config_path() -> str needs { std.sys.Env } {
     }
 }
 
-/// Persist changed settings/keybindings atomically when dirty (called from native frame hook).
+/// Persist changed settings/keybindings when dirty (direct write, no atomic replace; called from
+/// native frame hook). Clears `config_dirty` only after a successful write so failed writes retry
+/// on the next frame; with no config path configured it clears the flag to avoid retry loops.
 pub fn TerminalApp.save_config_if_dirty(mut app: TerminalApp) needs { std.sys.Env, std.sys.Fs } {
     if !app.config_dirty { return }
-    app.config_dirty = false
     let path = config_path()
-    if path.len() == 0u64 { return }
+    if path.len() == 0u64 {
+        app.config_dirty = false
+        return
+    }
     let parent_opt: Option<str> = try { .Some(std.path.parent(path)?) } catch { _ => .None }
     match parent_opt {
         .Some(dir) => {
@@ -467,7 +472,8 @@ pub fn TerminalApp.save_config_if_dirty(mut app: TerminalApp) needs { std.sys.En
         .None => {}
     }
     let text = app.config.render()
-    let _ = try { std.sys.write_text(path, text)?; true } catch { _ => false }
+    let ok = try { std.sys.write_text(path, text)?; true } catch { _ => false }
+    if ok { app.config_dirty = false }
 }
 
 /// Load terminal config from OXIDE_CONFIG or ~/.config/oxide/terminal.conf when present.

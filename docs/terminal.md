@@ -42,16 +42,18 @@ lifecycle. It does not fork or duplicate terminal emulation/rendering.
 - **Selection/clipboard/search:** selection copy (Cmd+C on macOS / Ctrl+Shift+C elsewhere via
   PaneState shortcuts or palette), paste through host clipboard effect and PaneState safe-paste
   policy, find bar with query, case toggle, next/previous and match highlights via PaneState overlay.
-- **Tabs and splits:** tabs, recursive binary horizontal/vertical split tree with resizable-pane
-  model, active pane focus, directional focus actions, close pane/tab, PTY resize propagation,
-  window title sync from pane title/cwd.
+- **Tabs and splits:** tabs, recursive binary horizontal/vertical split tree with fixed 50/50
+  splits (divider dragging not yet implemented), active pane focus, directional focus actions,
+  close pane/tab, PTY resize propagation, window title sync from pane title/cwd.
 - **Shell integration:** stages zsh/bash/fish integration scripts and env wrappers; handles
   OSC 133 prompt/command marks and prompt-jump actions, OSC 7 and OSC 9;9 cwd updates, and
   iTerm2 OSC 1337 Copy clipboard writes. Root command bar surfaces cwd/title through host title.
 - **Command palette and settings:** Cmd+K / Ctrl+K palette with fuzzy-ish substring filter and
   execute actions; Cmd+, settings overlay toggles theme, font size, scrollback cycle, shell
-  integration, copy-on-select, cursor blink; config file parser supports appearance, font_size,
-  scrollback, toggles, and bind.<action>=<chord> keybinding overrides. Defaults cover new tab,
+  integration, copy-on-select, cursor blink; appearance/font/cursor changes apply live, while
+  scrollback and shell integration changes apply to new panes/new sessions only; config file
+  parser supports appearance, font_size, scrollback, toggles, and bind.<action>=<chord>
+  keybinding overrides. Defaults cover new tab,
   close pane, split right/down, focus direction, next/prev/select tab, palette, settings, find,
   font size, prompt jumps, clear scrollback, quit.
 - **Theming/visuals:** Blood dark/light terminal palettes, native Android status bar, themed top
@@ -99,10 +101,14 @@ bind.open_palette = cmd+;
 bind.split_right = cmd+d
 ~~~
 
-Interactive settings/keybinding changes mark the config dirty and are persisted atomically to the
-same path on the next native frame. Unknown keys/malformed values are ignored. Supported bind
-actions include the action names from
-the palette and settings (new_tab, close_pane, split_right, split_down, focus_left/right/up/down,
+Interactive settings/keybinding changes mark the config dirty and are persisted to the same path
+on the next native frame (direct write, no atomic replace). Appearance, font, and cursor changes
+apply live; scrollback and shell integration apply to new panes and new sessions only. Unknown
+keys/malformed values are ignored. On Android, settings are loaded from the Activity saved-state
+snapshot rather than reading OXIDE_CONFIG or ~/.config/oxide/terminal.conf, and bind.<action>
+keybinding overrides from the config file are not available on Android yet. Supported bind
+actions include the action names from the palette and settings (new_tab, close_pane,
+split_right, split_down, focus_left/right/up/down,
 next_tab, prev_tab, prev_prompt, next_prompt, open_palette, open_settings, find, toggle_theme,
 font_increase/decrease/reset, clear_scrollback, toggle_shell_integration, toggle_copy_on_select,
 toggle_cursor_blink, cycle_scrollback, quit).
@@ -126,4 +132,6 @@ Pinned Blood release packages (v0.0.22, package.lock commit 0d07ddcf89721ce27cff
    optional BloodView Java path, but this slice keeps its Kotlin NativeActivity host; full Android
    accessibility node projection from ui.android remains a stub in that NativeActivity path, and
    device execution of clipboard/IME/a11y/soft-keyboard paths is still unverified in this
-   environment (no arm64 device/KVM; see docs/android-host.md).
+   environment (no arm64 device/KVM; see docs/android-host.md). Android loads terminal settings
+   from the Activity saved-state snapshot, not the config file, and config-file keybinding
+   overrides are not available there yet.

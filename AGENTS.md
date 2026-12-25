@@ -87,6 +87,11 @@ language for Android apps. Keep the boundary strict:
 - Keep AndroidX/third-party Kotlin dependencies out unless reviewed and recorded
   in `NOTICE`.
 - Update `docs/android-host.md` whenever the host boundary changes.
+- One deliberately accepted Android-host-only UI exception: the IME accessory key
+  bar (Keys/latch/lock input chrome) is implemented in Kotlin because
+  NativeActivity's surface prevents compositing decor views above the terminal.
+  It is limited to Android platform host integration; terminal and app business
+  logic remain out of Kotlin.
 
 ## Security and crypto/TLS
 

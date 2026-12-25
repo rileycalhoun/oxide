@@ -72,6 +72,10 @@ class TerminalInputView(context: Context) : View(context) {
 
         override fun finishComposingText(): Boolean {
             val a = activity ?: return false
+            val composing = lastComposing
+            if (composing.isNotEmpty()) {
+                a.imeCommit(composing.toByteArray(StandardCharsets.UTF_8), true)
+            }
             lastComposing = ""
             a.imePreedit(null, 0, 0)
             return true

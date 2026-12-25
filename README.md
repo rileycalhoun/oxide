@@ -52,13 +52,15 @@ The app in apps/terminal uses Blood's terminal stack directly (no duplicated ter
   synchronized output, DEC line sizes, Kitty graphics media sync, custom glyphs;
 - local PTY shell via ui.terminal.LocalSession, password-prompt input suppression, mouse-aware
   keyboard encoding, soft keyboard/IME preedit/commit, bracketed paste;
-- tabs and recursive horizontal/vertical split panes with directional focus, active pane highlight,
-  focus/PTY bytes, close pane/tab, resize propagation;
+- tabs and recursive horizontal/vertical split panes with fixed 50/50 splits (divider dragging not
+  yet implemented), directional focus, active pane highlight, focus/PTY bytes, close pane/tab,
+  resize propagation;
 - drag selection, copy/paste through host clipboard effects, find bar with search and navigation;
 - shell integration staging for zsh/bash/fish (OSC 133 marks, OSC 7 and OSC 9;9 cwd, 1337 Copy),
   prompt-jump keybindings/actions;
 - command palette, settings overlay, configurable keybindings and basic settings loaded from
-  OXIDE_CONFIG or ~/.config/oxide/terminal.conf;
+  OXIDE_CONFIG or ~/.config/oxide/terminal.conf (appearance/font/cursor changes apply live;
+  scrollback and shell integration apply to new panes/new sessions);
 - polished dark/light theme, cursor, responsive mobile top bar/session selector (single-line
   clipped labels, 48dp targets), overflow menu, bottom-anchored palette/settings sheets and
   inset-safe layouts;
@@ -67,12 +69,14 @@ The app in apps/terminal uses Blood's terminal stack directly (no duplicated ter
 - native Android status bar restored (no fullscreen theme) with toolbar/content kept below the
   safe drawing area for system bars, display cutouts and IME insets;
 - Android accessory-key bar overlaid above the IME (Esc/Tab/Ctrl/Alt/arrows/navigation/symbols,
-  modifier latch/lock, repeat keys, collapse), with 48dp touch targets and no C changes for input
-  wiring.
+  modifier latch/lock, repeat keys, collapsing to a Keys chip), with 48dp touch targets and a 48dp
+  bottom reserve only while expanded.
 
 Known gaps and upstream Blood blockers are recorded in [docs/terminal.md](docs/terminal.md).
 Most notable: standard OSC 52 is still pass-through in pinned Blood v0.0.22, while DEC Sixel
-decoding into the Kitty store is included and tested.
+decoding into the Kitty store is included and tested. On Android, settings load from the Activity
+saved-state snapshot rather than the config file, and config-file keybinding overrides are not
+available yet.
 
 ## Testing
 
@@ -104,8 +108,10 @@ BLOOD_CC="${BLOOD_CC:-clang}" blood build --dev oxide.tool.main -o build/oxide
 
 See [docs/building.md](docs/building.md) for exact Android SDK/NDK/JDK/Kotlin environment
 variables and artifact paths. The Android APK was built locally at
-build/android/oxide-terminal-debug.apk (arm64-v8a, API 28+, Kotlin host + Blood cdylib, signed
-with a debug keystore). macOS packaging emits build/mac/Oxide Terminal.app when run on macOS.
+build/android/oxide-terminal-debug.apk (arm64-v8a, API 28+, Kotlin host + Blood cdylib,
+debug-signed with build/android/debug.keystore and a debuggable manifest; --release currently
+only toggles Blood optimized vs --dev build mode). macOS packaging emits build/mac/Oxide
+Terminal.app when run on macOS.
 
 ## Repository layout
 

@@ -11,9 +11,9 @@ layout: default
 > Oxide is licensed under the [Apache License 2.0](https://github.com/rileycalhoun/oxide/blob/main/LICENSE);
 > public release and contribution terms are TBD.
 
-Oxide is the application layer above Blood's existing pkg/ui framework. The first end-to-end slice
-is a complete terminal application for Android and macOS built directly on Blood's virtual
-terminal, terminal pane renderer, PTY, and native UI host.
+Oxide is the application layer above Blood's existing pkg/ui framework. The first end-to-end
+terminal application targets Android and macOS, built directly on Blood's virtual terminal,
+terminal pane renderer, PTY, and native UI host.
 
 ## Explore
 

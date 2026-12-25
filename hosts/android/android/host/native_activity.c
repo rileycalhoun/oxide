@@ -2443,13 +2443,18 @@ BLOOD_ANDROID_EXPORT void ANativeActivity_onCreate(
 #ifdef BLOOD_ANDROID_VIEW
 #include "view_jni.inc"
 #endif
+// --- Oxide additions ---
+// Vendored Blood Android host code above is MIT licensed; the additions below are Apache-2.0.
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
 /* --- Oxide Kotlin host JNI bridge hooks (thin platform glue) --- */
 BLOOD_ANDROID_EXPORT uint64_t oxide_android_active_handle(void) {
     uint64_t handle = 0uLL;
     pthread_mutex_lock(&g_slot_mu);
     for (uint32_t i = 0u; i < UI_MAX_WINDOWS; i++) {
         BloodAndroidHost *h = g_host_slots[i].host;
-        if (h != NULL && h->handle != 0uLL && !h->destroyed) {
+        if (h != NULL && h->handle != 0uLL && !h->destroyed &&
+            pthread_equal(g_host_slots[i].ui_thread, pthread_self()) != 0) {
             handle = h->handle;
             break;
         }
@@ -2493,7 +2498,8 @@ static BloodAndroidHost *oxide_android_host_by_handle(uint64_t handle) {
     pthread_mutex_lock(&g_slot_mu);
     for (uint32_t i = 0u; i < UI_MAX_WINDOWS; i++) {
         BloodAndroidHost *h = g_host_slots[i].host;
-        if (h != NULL && h->handle == handle && !h->destroyed) {
+        if (h != NULL && h->handle == handle && !h->destroyed &&
+            pthread_equal(g_host_slots[i].ui_thread, pthread_self()) != 0) {
             found = h;
             break;
         }
@@ -2534,10 +2540,10 @@ BLOOD_ANDROID_EXPORT uint32_t oxide_android_clipboard_write(uint64_t handle, con
 
 BLOOD_ANDROID_EXPORT uint64_t oxide_android_clipboard_read(uint64_t handle, uint8_t *out, size_t cap) {
     BloodAndroidHost *host = oxide_android_host_by_handle(handle);
-    if (host == NULL || out == NULL || cap == 0u) return 0uLL;
+    if (host == NULL) return 0uLL;
     blood_android_pin(host);
     ANativeActivity *activity = host->activity;
-    uint64_t copied = 0uLL;
+    uint64_t result = 0uLL;
     if (activity != NULL && activity->vm != NULL && activity->clazz != NULL) {
         bool attached = false;
         JNIEnv *env = blood_android_jni_env(activity, &attached);
@@ -2545,22 +2551,26 @@ BLOOD_ANDROID_EXPORT uint64_t oxide_android_clipboard_read(uint64_t handle, uint
             jmethodID mid = blood_android_jni_method(env, activity->clazz, "hostReadClipboardBytes", "()[B");
             if (mid != NULL) {
                 jbyteArray arr = (jbyteArray)(*env)->CallObjectMethod(env, activity->clazz, mid);
-                if (!blood_android_jni_clear_exception(env) && arr != NULL) {
+                if (arr != NULL && !blood_android_jni_clear_exception(env)) {
                     jsize len = (*env)->GetArrayLength(env, arr);
-                    if (len > 0) {
-                        size_t take = (size_t)len;
-                        if (take > cap) take = cap;
-                        (*env)->GetByteArrayRegion(env, arr, 0, (jsize)take, (jbyte *)out);
-                        if (!blood_android_jni_clear_exception(env)) copied = (uint64_t)take;
+                    if (!blood_android_jni_clear_exception(env) && len > 0) {
+                        if (out == NULL || cap == 0u) {
+                            result = (uint64_t)len;
+                        } else {
+                            size_t take = (size_t)len;
+                            if (take > cap) take = cap;
+                            (*env)->GetByteArrayRegion(env, arr, 0, (jsize)take, (jbyte *)out);
+                            if (!blood_android_jni_clear_exception(env)) result = (uint64_t)take;
+                        }
                     }
-                    (*env)->DeleteLocalRef(env, arr);
                 }
+                if (arr != NULL) (*env)->DeleteLocalRef(env, arr);
             }
             blood_android_jni_clear_exception(env);
             if (attached) (*activity->vm)->DetachCurrentThread(activity->vm);
         }
     }
     (void)blood_android_unpin(host);
-    return copied;
+    return result;
 }
 

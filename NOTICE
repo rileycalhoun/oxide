@@ -5,6 +5,15 @@ Licensed under the Apache License, Version 2.0 (see LICENSE).
 
 Third-party components and attribution notices will be recorded here when added.
 
+Graphify (repo-local skill and plugin)
+--------------------------------------
+The files under .opencode/skills/graphify and .opencode/plugins/graphify.js are derived from
+Graphify (formerly https://github.com/safishamsi/graphify), now at
+https://github.com/Graphify-Labs/graphify, graphify version 0.9.132, Copyright Graphify Labs,
+licensed under the Apache License, Version 2.0 (same license text as above;
+https://www.apache.org/licenses/LICENSE-2.0). The graphify-out/ directory is generated output
+produced by the Graphify tooling from this repository's content.
+
 Blood agent skill
 -----------------
 The files under .opencode/skills/blood are derived from Blood:

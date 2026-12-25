@@ -52,8 +52,9 @@ Blood C23 NativeActivity host (vendored) -> Vulkan/ANativeWindow
   host slot and calls the Blood Android event ABI on the UI thread. The inset listener combines
   systemBars(), navigationBars/displayCutout() and IME insets (plus legacy displayCutout /
   systemWindowInsets on API 28-29), takes the per-side maximum, adds the 48dp accessory-bar
-  reserve while the bar is visible, and refreshes from onResume/onWindowFocusChanged/global layout
-  as well as the inset listener so initial delivery and IME hide transitions are not missed.
+  reserve only while the bar is expanded, and refreshes from
+  onResume/onWindowFocusChanged/global layout as well as the inset listener so initial delivery
+  and IME hide transitions are not missed.
   Inset events update ui.android Surface insets and TerminalApp safe-area layout
   (top/bottom/left/right spacing), keeping the entire top toolbar and terminal below the safe
   drawing area in every orientation/cutout density.
@@ -62,15 +63,19 @@ Blood C23 NativeActivity host (vendored) -> Vulkan/ANativeWindow
   Manual dismissal remains sticky in the host until a terminal tap/focus request.
 - IME EV_PREEDIT/EV_COMMIT payloads become ui.Input.Preedit/ui.Input.Commit via
   HostEvent.ime_input before routing, so terminal and palette receive text without leaking
-  between destinations. nativeInjectKey maps Android key codes to Blood host keys for IME
-  deletion/Enter and the accessory bar (physical key encoding and modified keys stay in Blood).
+  between destinations. IME finishComposingText commits any composing text through the same
+  commit path. nativeInjectKey maps Android key codes to Blood host keys for IME deletion/Enter,
+  comma/period/star keys, and the accessory bar (physical key encoding and modified keys stay in
+  Blood).
 - NativeActivity takes over the Activity window surface for native rendering, so views added to
   its decor never composite above the terminal. The accessory bar therefore lives in its own
   non-focusable TYPE_APPLICATION_PANEL window attached to the Activity token, positioned with
   bottom gravity at y = IME inset (and safe-side padding), and reserves its 48dp height in the
-  bottom inset sent to Blood. It is added when the IME inset becomes non-zero, moved with IME
-  transitions, keeps IME focus on every key tap, is removed on IME hide/stop/destroy, collapses
-  to a small Keys chip and remembers that preference. Kotlin never writes terminal bytes itself.
+  bottom inset sent to Blood while expanded. It is added when the IME inset becomes non-zero,
+  moved with IME transitions, keeps IME focus on every key tap, is removed on IME hide/stop/destroy,
+  and collapses to a small Keys chip (the panel width shrinks to its content and the 48dp bottom
+  reserve applies only while expanded); it remembers that preference. Kotlin never writes
+  terminal bytes itself.
 - Inset and tick events invalidate the scene and present immediately in hosts/android/main.blood;
   host-requested ticks clear before dispatch and redraw after PTY polling, so IME/cutout inset
   changes reposition bottom-anchored sheets and asynchronous shell output renders without
@@ -86,9 +91,15 @@ Blood C23 NativeActivity host (vendored) -> Vulkan/ANativeWindow
   (Escape/overlay close policy). Manifest disables predictive back callback so Back still reaches
   Kotlin/native dispatch.
 - Clipboard: terminal copy/selection effects and paste requests are synchronized between the
-  runtime Host and Android ClipboardManager via the C/Kotlin JNI bridge; host-side tests verify the
-  runtime Host write/paste handoff, and APK verification confirms the exported JNI symbols and dex
-  methods exist.
+  runtime Host and Android ClipboardManager via the C/Kotlin JNI bridge. The clipboard bridge
+  length-queries the Kotlin clipboard bytes and reads the full clipboard (no 16 KiB truncation),
+  and the C bridge validates UI-thread affinity for the clipboard helpers. Host-side tests verify
+  the runtime Host write/paste handoff, and APK verification confirms the exported JNI symbols and
+  dex methods exist.
+- Config snapshots: blood_android_snapshot produces a 21-byte snapshot (magic, dark/light theme,
+  font size, scrollback, toggles). On open the snapshot is validated and the ui.android.Surface
+  theme is derived from the validated config rather than raw snapshot bytes; Android does not read
+  the OXIDE_CONFIG/terminal.conf config file yet.
 - Accessibility basics: window decor content description and JNI-bridged announcements to the
   Kotlin decor view; full Android accessibility node projection is a known gap in the
   NativeActivity C host stub. Blood v0.0.22 also adds an optional Java BloodView/accessibility
@@ -99,7 +110,7 @@ Blood C23 NativeActivity host (vendored) -> Vulkan/ANativeWindow
   round-2 status-bar/cutout inset, panel-hosted accessory bar, cursor/cell alignment, session
   selector, Back ordering and bottom-anchored sheet behavior were additionally verified at
   Android runtime on an x86_64 Android 15 ATD emulator using a temporary x86_64 test build from
-  the same sources (the arm64 release APK still needs a physical-device smoke test; ATD omits
+  the same sources (the arm64 debug APK still needs a physical-device smoke test; ATD omits
   SystemUI, so its status bar was exercised through WindowInsets/display-cutout emulation).
 
 ## Build

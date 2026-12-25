@@ -238,11 +238,23 @@ class MainActivity : NativeActivity() {
         }
         if (!accessoryVisible) return
         val lp = bar.layoutParams as? WindowManager.LayoutParams
-        if (lp != null && lp.y != imeBottomPx) {
-            lp.y = imeBottomPx
-            try {
-                windowManager().updateViewLayout(bar, lp)
-            } catch (_: RuntimeException) {
+        if (lp != null) {
+            // Collapsed chip: toggle button (54dp + 4dp margins) plus bar padding and safe side insets.
+            val wantWidth = if (accessoryCollapsed) dp(66) + safeLeftPx + safeRightPx else WindowManager.LayoutParams.MATCH_PARENT
+            var changed = false
+            if (lp.y != imeBottomPx) {
+                lp.y = imeBottomPx
+                changed = true
+            }
+            if (lp.width != wantWidth) {
+                lp.width = wantWidth
+                changed = true
+            }
+            if (changed) {
+                try {
+                    windowManager().updateViewLayout(bar, lp)
+                } catch (_: RuntimeException) {
+                }
             }
         }
         val padL = dp(4) + safeLeftPx
@@ -297,7 +309,7 @@ class MainActivity : NativeActivity() {
             baseBottomPx = maxOf(rawBottom, cutB)
         }
         updateAccessoryBar(imePx, leftPx, rightPx)
-        val reserve = if (accessoryVisible) dp(48) else 0
+        val reserve = if (accessoryVisible && !accessoryCollapsed) dp(48) else 0
         fun toDp(px: Int): Int = Math.round(px / d)
         nativeInsets(
             toDp(leftPx),
@@ -479,6 +491,7 @@ class MainActivity : NativeActivity() {
             accessoryCollapsed = !accessoryCollapsed
             applyAccessoryCollapsed()
             prefs.edit().putBoolean("keys_collapsed", accessoryCollapsed).apply()
+            refreshInsets()
             inputView?.requestFocus()
         }
         bar.addView(toggle, LinearLayout.LayoutParams(dp(54), LinearLayout.LayoutParams.MATCH_PARENT).apply {

@@ -38,7 +38,7 @@ blood test apps/terminal
 ./build/oxide test
 ~~~
 
-Expected: 18 terminal tests pass (headless, native engine), commands/checks pass.
+Expected: all terminal tests pass (headless, native engine), commands/checks pass.
 
 ## Android APK
 
@@ -66,6 +66,11 @@ Artifacts:
 
 The CLI steps mirror the pipeline: blood build cdylib -> Kotlin compile -> jar -> d8 -> aapt2 link
 -> jar u0f stage dex/lib -> zipalign -> apksigner sign/verify.
+
+The APK is debug-signed with build/android/debug.keystore and the manifest remains
+android:debuggable="true". The build-android --release flag currently only switches the Blood
+cdylib between optimized and --dev build modes; release signing and a non-debuggable manifest
+are not implemented yet.
 
 ## macOS app
 

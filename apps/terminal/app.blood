@@ -82,6 +82,7 @@ pub struct TerminalApp {
     pub title_dirty: bool
     pub desired_title: str
     pub shutting_down: bool
+    pub quit_requested: bool
     pub scroll_accum: f32
     pub metrics: ui.terminal.CellMetrics
     pub metrics_font_size: f32
@@ -137,6 +138,7 @@ pub fn TerminalApp.new(width: f32, height: f32) -> TerminalApp {
         title_dirty: false,
         desired_title: "Oxide Terminal",
         shutting_down: false,
+        quit_requested: false,
         scroll_accum: 0.0,
         metrics: ui.terminal.CellMetrics.default_mono(),
         metrics_font_size: 15.0,
@@ -166,6 +168,14 @@ pub fn TerminalApp.with_config(move app: TerminalApp, cfg: TerminalConfig) -> Te
     app.config = cfg.clone()
     app.config_dirty = false
     let kind = theme_kind(app.config.dark)
+    // Config loaded before the initial spawn (desktop startup or Android snapshot restore): rebuild
+    // the single unsown initial pane so scrollback capacity and metrics reflect the loaded config.
+    if app.panes.len() == 1u64 && app.panes[0u64].alive && app.panes[0u64].needs_spawn
+        && !app.panes[0u64].running && app.panes[0u64].title.len() == 0u64 {
+        let fresh = make_pane(app.config, app.platform)
+        fresh.set_metrics(app.metrics, app.config.font_size)
+        app.panes[0u64].pane = fresh
+    }
     for i in 0..app.panes.len() {
         if app.panes[i].alive {
             app.panes[i].pane.set_theme(kind)
@@ -255,10 +265,16 @@ fn process_actions(mut app: TerminalApp, pane_id: u64, move actions: Vec<ui.term
                 app.pending_bell = true
             }
             .TitleChanged(title) => {
-                if pane_id < app.panes.len() { app.panes[pane_id].title = move title }
-                if pane_id == app.active_pane_id() && app.active_tab_index < app.tabs.len() {
+                if pane_id < app.panes.len() {
+                    app.panes[pane_id].title = move title
                     let t = app.panes[pane_id].title
-                    app.tabs[app.active_tab_index].title = if t.len() > 0u64 { t.clone() } else { "Terminal" }
+                    let label = if t.len() > 0u64 { t.clone() } else { "Terminal" }
+                    // Keep every tab that hosts this pane titled, active or background.
+                    for ti in 0..app.tabs.len() {
+                        if app.tabs[ti].find_leaf(pane_id) is .Some(_) {
+                            app.tabs[ti].title = label.clone()
+                        }
+                    }
                 }
                 app.mark_title()
             }
@@ -605,12 +621,16 @@ pub fn TerminalApp.handle_action(mut app: TerminalApp, action: Action) {
             apply_theme_config(mut app)
         }
         .CycleScrollback => {
+            // Existing PaneState scrollback capacity cannot be resized at runtime; this applies to
+            // panes created after the change (and is persisted to the config file).
             app.config.scrollback_lines = if app.config.scrollback_lines < 5000u64 { 10000u64 }
                 else if app.config.scrollback_lines < 50000u64 { 50000u64 }
                 else { 1000u64 }
             app.config_dirty = true
         }
-        .Quit => {}
+        .Quit => {
+            app.quit_requested = true
+        }
     }
 }
 
@@ -687,7 +707,7 @@ fn palette_key(mut app: TerminalApp, key: ui.KeyIn, mods: ui.Mods) -> bool {
             }
             true
         }
-        _ => false
+        _ => true
     }
 }
 
@@ -762,7 +782,7 @@ impl oxide.app.App<Msg> for TerminalApp {
                 }
             }
             .KeyUp { key, mods } => {
-                if !s.palette_open && !s.settings_open {
+                if !s.palette_open && !s.settings_open && !s.overflow_open {
                     let pid = s.active_pane_id()
                     send_key(mut s, pid, key, mods, false, true)
                 }
@@ -789,7 +809,7 @@ impl oxide.app.App<Msg> for TerminalApp {
                 }
             }
             .PointerDown { pane, x, y, button, clicks, mods } => {
-                if s.palette_open || s.settings_open { return }
+                if s.palette_open || s.settings_open || s.overflow_open { return }
                 if pane >= s.panes.len() || !s.panes[pane].alive { return }
                 set_pane_active(mut s, pane)
                 let now = s.now_ns
@@ -802,7 +822,7 @@ impl oxide.app.App<Msg> for TerminalApp {
                 send_pane_input(mut s, pane, .PointerDown { button: btn, col, row, x_pt: x, y_pt: y, clicks: click, mods: vmods })
             }
             .PointerUp { pane, x, y, button, mods } => {
-                if s.palette_open || s.settings_open { return }
+                if s.palette_open || s.settings_open || s.overflow_open { return }
                 if pane >= s.panes.len() || !s.panes[pane].alive { return }
                 let size = s.panes[pane].pane.term.size()
                 let (col, row) = s.panes[pane].pane.metrics.hit_cell(x, y, size)
@@ -811,7 +831,7 @@ impl oxide.app.App<Msg> for TerminalApp {
                 send_pane_input(mut s, pane, .PointerUp { button: btn, col, row, x_pt: x, y_pt: y, mods: vmods })
             }
             .PointerMove { pane, x, y, mods } => {
-                if s.palette_open || s.settings_open { return }
+                if s.palette_open || s.settings_open || s.overflow_open { return }
                 if pane >= s.panes.len() || !s.panes[pane].alive { return }
                 let size = s.panes[pane].pane.term.size()
                 let (col, row) = s.panes[pane].pane.metrics.hit_cell(x, y, size)
@@ -819,7 +839,7 @@ impl oxide.app.App<Msg> for TerminalApp {
                 send_pane_input(mut s, pane, .PointerMove { col, row, x_pt: x, y_pt: y, mods: vmods })
             }
             .Wheel { pane, x, y, dy, dx, precise, mods } => {
-                if s.palette_open || s.settings_open { return }
+                if s.palette_open || s.settings_open || s.overflow_open { return }
                 if pane >= s.panes.len() || !s.panes[pane].alive { return }
                 let _ = dx
                 let _ = precise
@@ -899,6 +919,10 @@ impl oxide.app.App<Msg> for TerminalApp {
                 cmds.quit()
             }
         }
+        if s.quit_requested {
+            s.quit_requested = false
+            cmds.quit()
+        }
         s.flush_cmds(mut cmds)
     }
 
@@ -910,7 +934,12 @@ impl oxide.app.App<Msg> for TerminalApp {
                 update_all_layout(mut s)
             }
             .Focus(focused) => {
-                if focused { sync_pane_focus(mut s) }
+                if focused {
+                    sync_pane_focus(mut s)
+                } else {
+                    let pid = s.active_pane_id()
+                    send_pane_input(mut s, pid, .Focus(false))
+                }
             }
             .Clipboard { text } => {
                 if s.palette_open {
@@ -1316,7 +1345,7 @@ fn draw_palette(s: TerminalApp, theme: ui.terminal.Theme, dark: bool, mut v: ui.
     let overlay_st = v.style(ui.Style {
         bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, if dark { 0.55 } else { 0.32 })),
         overlay: true,
-        blocks_input: false,
+        blocks_input: true,
         pad: ui.Insets {
             left: 12.0 + s.inset_left,
             top: 12.0 + s.inset_top,
@@ -1445,7 +1474,7 @@ fn draw_overflow(s: TerminalApp, theme: ui.terminal.Theme, dark: bool, mut v: ui
     let overlay_st = v.style(ui.Style {
         bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, if dark { 0.55 } else { 0.32 })),
         overlay: true,
-        blocks_input: false,
+        blocks_input: true,
         pad: ui.Insets {
             left: 12.0 + s.inset_left,
             top: 12.0 + s.inset_top,
@@ -1506,11 +1535,12 @@ fn draw_overflow(s: TerminalApp, theme: ui.terminal.Theme, dark: bool, mut v: ui
 }
 
 fn draw_settings(s: TerminalApp, theme: ui.terminal.Theme, dark: bool, mut v: ui.View<Msg>) {
+    let vp = v.vp()
     let backdrop = ui.Color.srgb(0u8, 0u8, 0u8, if dark { 0.50 } else { 0.28 })
     let overlay_st = v.style(ui.Style {
         bg: .Some(backdrop),
         overlay: true,
-        blocks_input: false,
+        blocks_input: true,
         pad: ui.Insets {
             left: 12.0 + s.inset_left,
             top: 12.0 + s.inset_top,
@@ -1536,6 +1566,9 @@ fn draw_settings(s: TerminalApp, theme: ui.terminal.Theme, dark: bool, mut v: ui
     let close_bg = to_color(blend(card_bg_s, theme.selection_bg, 0.55))
     let close_fg = to_color(theme.fg)
     let close_bd = to_color_a(blend(theme.selection_bg, theme.fg, 0.12), 0.85)
+    let avail_h = vp.h - s.inset_top - s.inset_bottom - 24.0
+    let cap_h = if avail_h > 520.0 { 520.0 } else if avail_h > 170.0 { avail_h } else { 170.0 }
+    let scroll_h = if cap_h > 132.0 { cap_h - 132.0 } else { 40.0 }
     v.col("settings_overlay", ui.Box {
         style: overlay_st,
         w: .Fill,
@@ -1549,7 +1582,7 @@ fn draw_settings(s: TerminalApp, theme: ui.terminal.Theme, dark: bool, mut v: ui
             w: .Fill,
             h: .Hug,
             max_w: 560.0,
-            max_h: 560.0,
+            max_h: cap_h,
             gap: 8.0,
         }) { mut v =>
             v.row("settings_header", ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, align: .Center, gap: 8.0 }) { mut v =>
@@ -1557,9 +1590,9 @@ fn draw_settings(s: TerminalApp, theme: ui.terminal.Theme, dark: bool, mut v: ui
                 v.text("settings_title", "Settings", head)
                 v.spacer("settings_hspacer", .Fill, .Hug)
                 let muted = text_ui_style(mut v, theme, dark, 12.0, false, 0.62)
-                v.text("settings_note", "Changes apply live", muted)
+                v.text("settings_note", "Appearance, font, cursor live", muted)
             }
-            v.scroll("settings_scroll", ui.Box { w: .Fill, h: .Hug, max_h: 440.0, gap: 8.0 }) { mut v =>
+            v.scroll("settings_scroll", ui.Box { w: .Fill, h: .Hug, max_h: scroll_h, gap: 8.0 }) { mut v =>
                 let ap = if s.config.dark { "Dark" } else { "Light" }
                 row_button(mut v, "set_theme", std.text.concat("Appearance: ", ap), 48.0, row_bg, fg, row_bd, 14.0, false, Msg.Execute(Action.ToggleTheme))
                 let fs = std.text.with_capacity(32u64)
@@ -1567,20 +1600,20 @@ fn draw_settings(s: TerminalApp, theme: ui.terminal.Theme, dark: bool, mut v: ui
                 std.text.push_u64(mut fs, s.config.font_size.to_u64())
                 fs.push(" pt")
                 row_button(mut v, "set_font", fs, 48.0, row_bg, fg, row_bd, 14.0, false, Msg.Execute(Action.FontIncrease))
-                let sb = std.text.with_capacity(48u64)
-                sb.push("Scrollback: ")
+                let sb = std.text.with_capacity(64u64)
+                sb.push("Scrollback (new panes): ")
                 std.text.push_u64(mut sb, s.config.scrollback_lines)
                 sb.push(" lines")
                 row_button(mut v, "set_scrollback", sb, 48.0, row_bg, fg, row_bd, 14.0, false, Msg.Execute(Action.CycleScrollback))
-                row_button(mut v, "set_shell_integration", std.text.concat("Shell integration (OSC 133/7/9;9): ", if s.config.shell_integration { "On" } else { "Off" }), 48.0, row_bg, fg, row_bd, 14.0, false, Msg.Execute(Action.ToggleShellIntegration))
+                row_button(mut v, "set_shell_integration", std.text.concat("Shell integration (new sessions): ", if s.config.shell_integration { "On" } else { "Off" }), 48.0, row_bg, fg, row_bd, 14.0, false, Msg.Execute(Action.ToggleShellIntegration))
                 row_button(mut v, "set_copy_on_select", std.text.concat("Copy on select: ", if s.config.copy_on_select { "On" } else { "Off" }), 48.0, row_bg, fg, row_bd, 14.0, false, Msg.Execute(Action.ToggleCopyOnSelect))
                 row_button(mut v, "set_cursor_blink", std.text.concat("Cursor blink: ", if s.config.cursor_blink { "On" } else { "Off" }), 48.0, row_bg, fg, row_bd, 14.0, false, Msg.Execute(Action.ToggleCursorBlink))
                 let lines = s.config.binds.len()
                 let muted = text_ui_style(mut v, theme, dark, 12.0, false, 0.62)
-                let bind_view = std.text.with_capacity(96u64)
-                bind_view.push("Keybindings: ")
-                std.text.push_u64(mut bind_view, 10u64 + lines)
-                bind_view.push(" actions  ·  Edit ~/.config/oxide/terminal.conf to customize")
+                let bind_view = std.text.with_capacity(112u64)
+                bind_view.push("Keybindings: defaults + ")
+                std.text.push_u64(mut bind_view, lines)
+                bind_view.push(" custom overrides  ·  Edit ~/.config/oxide/terminal.conf to customize")
                 v.text("set_keys", bind_view, muted)
             }
             v.row("settings_footer", ui.Box { w: .Fill, h: .Fixed { pt: 48.0 }, align: .Center, justify: .End }) { mut v =>
