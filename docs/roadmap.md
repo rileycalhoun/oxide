@@ -11,7 +11,7 @@ for Android and macOS.
 | Phase | Scope | State |
 | --- | --- | --- |
 | 0 — Foundations | Workspace/package layout, pinned Blood revision, docs, facade, headless test skeleton | Complete |
-| 1 — Terminal slice 1 | oxide.app runtime, oxide.test harness, terminal app, Kotlin Android host, Blood build/package CLI | Implemented; device/emulator runtime verification remains |
+| 1 — Terminal slice 1 | oxide.app runtime, oxide.test harness, terminal app, Kotlin Android host, Blood build/package CLI | Implemented; Android runtime verified on x86_64 emulator; physical-device/arm64 smoke remains |
 | 2 — Platform hosts | Android device/emulator CI and full IME/a11y/surface polish; macOS signing/notarization; iOS/Windows/Linux/Web hosts | Planned |
 | 3 — Services & kit | oxide.kit, oxide.theme, oxide.nav, oxide.platform contracts and component breadth | Planned (out of scope for slice 1) |
 | 4 — Dev tools | Expanded oxide CLI (new/dev/snap), release packaging automation | Planned |
@@ -23,15 +23,21 @@ for Android and macOS.
 - blood test apps/terminal: 18 deterministic tests passing headlessly
 - Android APK built and signed at build/android/oxide-terminal-debug.apk (arm64-v8a, API 28+)
 - Android cdylib exports ANativeActivity_onCreate, Blood android ABI entries, and Kotlin JNI hooks
+- Android 15 x86_64 ATD emulator runtime check of a temporary x86_64 test build from the same
+  sources (software TCG): cutout/IME insets and toolbar safe area; attached-panel accessory bar
+  above the IME with 48dp keys, collapse and horizontal scrolling; shell input, arrow insertion,
+  deletion and cursor/cell alignment; two-tab session selector cycling; palette and More sheet
+  bottom anchoring with keyboard shown/hidden; Back hides the keyboard first, repositions open
+  sheets, then closes the overlay.
 
 ## Remaining verification / gaps
 
-- Earlier builds were launched on a physical Android 16 device (startup, tab bar, shell prompt,
-  basic terminal typing). The round-2 status-bar/cutout inset handling, accessory-key bar overlay,
-  cursor/cell-width measurement, session selector and bottom-anchored sheets are compiled and
-  covered by Blood headless tests but still need physical-device verification.
-- Android emulator boot under software TCG in this environment is not available for interactive
-  verification; emulator/device CI remains planned.
+- The release artifact is arm64-v8a; physical-device/arm64 smoke verification remains. Android
+  runtime verification used a temporary x86_64 test build on an AOSP ATD image, which omits
+  SystemUI, so native status-bar icons were not drawn; safe-area/status-bar inset handling was
+  exercised through WindowInsets and display-cutout emulation instead.
+- Android emulator CI on KVM-enabled runners and physical-device coverage remain planned; software
+  TCG boot works here but is slow and not suitable as a CI performance gate.
 - Pinch-to-zoom, draggable selection handles, long-press contextual menus and recently-used
   palette ordering are not implemented yet.
 - macOS .app packaging cannot run on Linux (needs macOS/AppKit/Metal host toolchain); the Blood CLI

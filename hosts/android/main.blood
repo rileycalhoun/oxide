@@ -109,6 +109,7 @@ fn apply_insets(mut state: AndroidState) {
     state.rt.state.refresh_layout()
 }
 
+
 fn keyboard_budget(state: AndroidState) -> u32 {
     if state.rt.state.palette_open { 1024u32 }
     else if state.rt.state.settings_open || state.rt.state.overflow_open { 0u32 }
@@ -182,6 +183,13 @@ pub fn android_event(
         state.left = a.to_f32() / 16.0
         state.top = b.to_f32() / 16.0
         apply_insets(mut state)
+        let iwin = state.surface.inner.window
+        iwin.invalidate()
+        state.surface.inner.window = move iwin
+        provide { ui.WindowHost } {
+            state.rt.state.sync_metrics_handle(handle)
+            ui.android.Surface.frame(mut state.surface, state.rt, handle)
+        }
         let flags = ui.android.Surface.requests(state.surface, keyboard_budget(state), false)
         return flags | ui.android.REQ_WANTS_FRAME
     }
@@ -189,6 +197,13 @@ pub fn android_event(
         state.right = a.to_f32() / 16.0
         state.bottom = b.to_f32() / 16.0
         apply_insets(mut state)
+        let iwin = state.surface.inner.window
+        iwin.invalidate()
+        state.surface.inner.window = move iwin
+        provide { ui.WindowHost } {
+            state.rt.state.sync_metrics_handle(handle)
+            ui.android.Surface.frame(mut state.surface, state.rt, handle)
+        }
         let flags = ui.android.Surface.requests(state.surface, keyboard_budget(state), false)
         return flags | ui.android.REQ_WANTS_FRAME
     }
@@ -212,8 +227,10 @@ pub fn android_event(
         oxide.app.App.on_event(mut rt.state, .Resize { width: w, height: h }, mut rt.host)
         rt.host.width = w
         rt.host.height = h
+        win.invalidate()
     }
     if is_tick {
+        rt.host.wants_tick = false
         oxide.app.App.on_event(mut rt.state, .Tick { now_ns }, mut rt.host)
         provide {
             std.os.Libc, pty.PtySys, std.sys.SystemEnv, std.sys.SystemFs, std.sys.FsSys,
@@ -221,6 +238,7 @@ pub fn android_event(
             rt.state.pump_io()
         }
         rt.state.flush_host(mut rt.host)
+        if rt.host.wants_tick { win.invalidate() }
     }
     provide { OxideJniBridge } {
         sync_android_host(mut rt, handle)

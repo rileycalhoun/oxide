@@ -7,6 +7,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Color
+import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -20,7 +21,6 @@ import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.WindowInsets
 import android.view.WindowManager
-import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -37,7 +37,6 @@ import java.nio.charset.StandardCharsets
  */
 class MainActivity : NativeActivity() {
     private var inputView: TerminalInputView? = null
-    private var overlayRoot: FrameLayout? = null
     private var accessoryBar: LinearLayout? = null
     private var accessoryScroll: HorizontalScrollView? = null
     private var accessoryToggle: TextView? = null
@@ -94,7 +93,7 @@ class MainActivity : NativeActivity() {
             val lp = ViewGroup.LayoutParams(1, 1)
             decor.addView(iv, lp)
             inputView = iv
-            buildAccessoryBar(decor)
+            buildAccessoryBar()
         }
         decor.viewTreeObserver.addOnGlobalLayoutListener { refreshInsets() }
         decor.requestApplyInsets()
@@ -124,6 +123,16 @@ class MainActivity : NativeActivity() {
         window.decorView.requestApplyInsets()
         window.decorView.post { refreshInsets() }
         nativeA11yAnnounce("Oxide Terminal ready")
+    }
+
+    override fun onStop() {
+        removeAccessoryWindow()
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        removeAccessoryWindow()
+        super.onDestroy()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -173,19 +182,68 @@ class MainActivity : NativeActivity() {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
 
+    private fun windowManager(): WindowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+
+    // NativeActivity takes the Activity window surface for native rendering, so views added to
+    // its decor never composite over the terminal. Host the key bar in an attached panel window.
+    private fun addAccessoryWindow(imeBottomPx: Int) {
+        val bar = accessoryBar ?: return
+        val token = window?.decorView?.windowToken ?: return
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            dp(48),
+            WindowManager.LayoutParams.TYPE_APPLICATION_PANEL,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            this.token = token
+            gravity = Gravity.BOTTOM or Gravity.START
+            x = 0
+            y = imeBottomPx
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING or
+                WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED
+            layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            } else {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        try {
+            windowManager().addView(bar, lp)
+            accessoryVisible = true
+        } catch (_: RuntimeException) {
+            accessoryVisible = false
+        }
+    }
+
+    private fun removeAccessoryWindow() {
+        if (!accessoryVisible) return
+        val bar = accessoryBar ?: return
+        accessoryVisible = false
+        try {
+            windowManager().removeViewImmediate(bar)
+        } catch (_: RuntimeException) {
+        }
+    }
+
     private fun updateAccessoryBar(imeBottomPx: Int, safeLeftPx: Int, safeRightPx: Int) {
         val bar = accessoryBar ?: return
         val show = imeBottomPx > 0
-        if (show != accessoryVisible) {
-            accessoryVisible = show
-            bar.visibility = if (show) View.VISIBLE else View.GONE
-            if (show) bar.bringToFront()
+        if (show && !accessoryVisible) {
+            addAccessoryWindow(imeBottomPx)
+        } else if (!show && accessoryVisible) {
+            removeAccessoryWindow()
         }
-        val lp = bar.layoutParams as? FrameLayout.LayoutParams
-        val bottomMargin = if (show) imeBottomPx else 0
-        if (lp != null && lp.bottomMargin != bottomMargin) {
-            lp.bottomMargin = bottomMargin
-            bar.layoutParams = lp
+        if (!accessoryVisible) return
+        val lp = bar.layoutParams as? WindowManager.LayoutParams
+        if (lp != null && lp.y != imeBottomPx) {
+            lp.y = imeBottomPx
+            try {
+                windowManager().updateViewLayout(bar, lp)
+            } catch (_: RuntimeException) {
+            }
         }
         val padL = dp(4) + safeLeftPx
         val padR = dp(4) + safeRightPx
@@ -400,25 +458,15 @@ class MainActivity : NativeActivity() {
         accessoryToggle?.text = if (accessoryCollapsed) "Keys" else "Hide"
     }
 
-    private fun buildAccessoryBar(decor: ViewGroup) {
+    private fun buildAccessoryBar() {
         val prefs = getSharedPreferences("oxide_host", Context.MODE_PRIVATE)
         accessoryCollapsed = prefs.getBoolean("keys_collapsed", false)
-        val overlay = FrameLayout(this)
-        overlay.isClickable = false
-        overlay.isFocusable = false
-        overlay.clipChildren = false
-        overlay.clipToPadding = false
-        overlay.translationZ = 1000f
-        decor.addView(overlay, ViewGroup.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        overlayRoot = overlay
         val bar = LinearLayout(this)
         bar.orientation = LinearLayout.HORIZONTAL
         bar.gravity = Gravity.CENTER_VERTICAL
         bar.setBackgroundColor(Color.rgb(22, 27, 34))
         bar.elevation = dp(6).toFloat()
         bar.setPadding(dp(4), 0, dp(4), 0)
-        bar.visibility = View.GONE
         bar.isFocusable = false
         bar.isFocusableInTouchMode = false
         bar.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
@@ -482,10 +530,7 @@ class MainActivity : NativeActivity() {
         addSymbol(keys, "&", "Ampersand", KeyEvent.KEYCODE_7)
         addSymbol(keys, "`", "Backtick", KeyEvent.KEYCODE_GRAVE)
 
-        overlay.addView(bar, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, dp(48), Gravity.BOTTOM))
         accessoryBar = bar
-        overlay.bringToFront()
         applyAccessoryCollapsed()
         refreshModifiers()
     }

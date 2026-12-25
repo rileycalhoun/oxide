@@ -13,9 +13,9 @@ NativeActivity host and a small JNI bridge. Kotlin is never used for terminal/ap
 - hosts/android/kotlin/.../MainActivity.kt — NativeActivity subclass: lifecycle/config callbacks,
   window theme/status-bar setup, WindowInsets listener (system bars, navigation bars, display
   cutout, IME), IME/InputConnection view, clipboard helpers, Back/key dispatch, a11y
-  announcement, and a full-window overlay hosting the horizontally scrollable terminal
-  accessory-key bar above the IME (Esc/Tab/Ctrl/Alt/arrows/navigation/symbols, latch/lock
-  modifiers, repeat keys, 48dp targets).
+  announcement, and a non-focusable attached panel window hosting the horizontally scrollable
+  terminal accessory-key bar above the IME (Esc/Tab/Ctrl/Alt/arrows/navigation/symbols,
+  latch/lock modifiers, repeat keys, 48dp targets).
 - hosts/android/kotlin/.../TerminalInputView.kt — tiny non-drawing View hosting InputConnection,
   forwarding composing/commit/delete/key operations to native via JNI; supplies a non-null
   BaseInputConnection and accepts the host's DecorView IME request through
@@ -64,11 +64,17 @@ Blood C23 NativeActivity host (vendored) -> Vulkan/ANativeWindow
   HostEvent.ime_input before routing, so terminal and palette receive text without leaking
   between destinations. nativeInjectKey maps Android key codes to Blood host keys for IME
   deletion/Enter and the accessory bar (physical key encoding and modified keys stay in Blood).
-- The accessory bar lives in a full-window FrameLayout overlay above the NativeActivity surface
-  (and above other siblings), anchored with a bottom margin equal to the IME inset rather than a
-  translation, and reserves its 48dp height in the bottom inset sent to Blood. It becomes visible
-  as soon as the IME inset is non-zero, keeps IME focus on every key tap, collapses to a small
-  Keys chip and remembers that preference. Kotlin never writes terminal bytes itself.
+- NativeActivity takes over the Activity window surface for native rendering, so views added to
+  its decor never composite above the terminal. The accessory bar therefore lives in its own
+  non-focusable TYPE_APPLICATION_PANEL window attached to the Activity token, positioned with
+  bottom gravity at y = IME inset (and safe-side padding), and reserves its 48dp height in the
+  bottom inset sent to Blood. It is added when the IME inset becomes non-zero, moved with IME
+  transitions, keeps IME focus on every key tap, is removed on IME hide/stop/destroy, collapses
+  to a small Keys chip and remembers that preference. Kotlin never writes terminal bytes itself.
+- Inset and tick events invalidate the scene and present immediately in hosts/android/main.blood;
+  host-requested ticks clear before dispatch and redraw after PTY polling, so IME/cutout inset
+  changes reposition bottom-anchored sheets and asynchronous shell output renders without
+  waiting for another input event.
 - Cell metrics are refreshed through TerminalApp.sync_metrics_handle on Android events. The
   monospace sample is measured at the same device-pixel size the Android text atlas rasterizes at
   and divided by display density, so cell width matches rendered glyph advance; new panes are
@@ -89,9 +95,12 @@ Blood C23 NativeActivity host (vendored) -> Vulkan/ANativeWindow
   path, which this slice does not yet adopt.
 - IME: the focus View supplies an InputConnection that forwards composing/preedit/commit/delete/key
   operations through the JNI bridge. The pipeline is covered by Blood headless tests through
-  ui.Input.Commit/Preedit and prior physical-device tests confirmed basic terminal typing; the
-  round-2 status-bar/cutout/accessory-bar/cursor-alignment changes compile and are headless-tested
-  but still need physical-device verification.
+  ui.Input.Commit/Preedit; prior physical-device tests confirmed basic terminal typing. The
+  round-2 status-bar/cutout inset, panel-hosted accessory bar, cursor/cell alignment, session
+  selector, Back ordering and bottom-anchored sheet behavior were additionally verified at
+  Android runtime on an x86_64 Android 15 ATD emulator using a temporary x86_64 test build from
+  the same sources (the arm64 release APK still needs a physical-device smoke test; ATD omits
+  SystemUI, so its status bar was exercised through WindowInsets/display-cutout emulation).
 
 ## Build
 

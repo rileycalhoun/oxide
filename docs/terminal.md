@@ -17,8 +17,9 @@ layout: default
   visible window that keeps the selected command inside the card. Unknown hints are hidden off
   macOS. Settings and More sheets share bottom anchoring and safe-area padding.
 - Accessory key bar: horizontally scrollable Esc/Tab/Ctrl/Alt/arrows/Home/End/PgUp/PgDn/Ins/Del,
-  Ctrl+C/Ctrl+D and symbols, overlaid above the IME with latch/lock modifiers, repeat on
-  navigation keys, preserved IME focus, and collapse to a Keys chip.
+  Ctrl+C/Ctrl+D and symbols, hosted in a non-focusable attached panel window above the IME with
+  latch/lock modifiers, repeat on navigation keys, preserved IME focus, and collapse to a Keys
+  chip.
 - Back first dismisses the visible soft keyboard; once dismissed, Back closes an open overlay
   before becoming terminal Escape.
 - Terminal metrics refresh from Android font metrics/density using the renderer's device-pixel
