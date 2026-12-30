@@ -13,7 +13,7 @@ for Android and macOS.
 | 0 — Foundations | Workspace/package layout, pinned Blood revision, docs, facade, headless test skeleton | Complete |
 | 1 — Terminal slice 1 | oxide.app runtime, oxide.test harness, terminal app, Kotlin Android host, Blood build/package CLI | Implemented; Android runtime verified on x86_64 emulator; physical-device/arm64 smoke remains |
 | 2 — Platform hosts | Android device/emulator CI and full IME/a11y/surface polish; macOS signing/notarization; iOS/Windows/Linux/Web hosts | Planned |
-| 3 — Services & kit | oxide.kit, oxide.theme, oxide.nav, oxide.platform contracts and component breadth | Planned (out of scope for slice 1) |
+| 3 — Services & kit | oxide.kit, oxide.theme, oxide.nav, oxide.platform contracts and component breadth | In progress: oxide.theme landed 2026-12-30; kit components and oxide.nav are being built for the Terrarium app |
 | 4 — Dev tools | Expanded oxide CLI (new/dev/snap), release packaging automation | Planned |
 | 5 — Public release | Stable contracts, release process, license/NOTICE review | Planned |
 
@@ -48,5 +48,5 @@ for Android and macOS.
 
 ## Not planned for slice 1
 
-- oxide.kit/theme/navigation systems, SSH/remote transport, Windows/Linux/iOS/Web hosts.
+- oxide.kit/navigation systems beyond the Terrarium-driven build-out, SSH/remote transport, Windows/Linux/iOS/Web hosts.
 - Rebuilding Blood's renderer, text, layout, terminal core, or native hosts.

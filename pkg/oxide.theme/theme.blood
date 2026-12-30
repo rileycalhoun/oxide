@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Oxide theme tokens (oxide.theme): one resolved token set every kit component reads, so
+/// type, spacing, and colour are chosen once, here, and never per component. The values
+/// encode the settled product rules: a small consistent type scale, body weight 400 and
+/// headings 400 or 500, letter spacing tightening as type grows, secondary text one step
+/// below body, button text one step below nearby text, harmonious spacing steps, and a
+/// 48dp minimum touch target. A product sets the accent and the font only; everything
+/// else is the same for every product. Token values are the design side's to correct in
+/// review; components must read tokens, never literals.
+namespace oxide.theme
+
+/// Which appearance a token set is resolved for.
+@derive(Copy, Eq, Show)
+pub enum Mode {
+    Dark
+    Light
+}
+
+/// One step of the type scale: a size, a weight face, letter spacing, and line height.
+@derive(Copy, Eq, Show)
+pub struct TypeStep {
+    pub size_pt: f32
+    pub face: u8
+    pub letter_spacing: f32
+    pub line_height: f32
+}
+
+/// The resolved token set for one appearance. All fields are plain values; components
+/// copy what they need into `ui.Style` at draw time.
+pub struct Theme {
+    pub mode: Mode
+    pub font_family: str = ""
+    // Type scale, smallest to largest. Weights are 400 (FACE_REGULAR) or 500
+    // (FACE_MEDIUM) only; letter spacing tightens as size grows.
+    pub caption: TypeStep
+    pub secondary: TypeStep
+    pub body: TypeStep
+    // Body text rendered inside a card: one point smaller than body text outside
+    // cards, per the settled typography add-on. Same value as `secondary` today;
+    // named separately so card surfaces read the card step, not the secondary step.
+    pub card_body: TypeStep
+    pub card_title: TypeStep
+    pub title: TypeStep
+    pub display: TypeStep
+    // Spacing steps: one harmonious scale, used for padding and gaps alike.
+    pub space_xs: f32 = 4.0
+    pub space_sm: f32 = 8.0
+    pub space_md: f32 = 12.0
+    pub space_lg: f32 = 16.0
+    pub space_xl: f32 = 24.0
+    pub space_xxl: f32 = 32.0
+    // Corner radii.
+    pub radius_sm: f32 = 10.0
+    pub radius_lg: f32 = 14.0
+    // Minimum touch target, from the accessibility floor every component inherits.
+    pub min_target: f32 = 48.0
+    // Colour roles. `accent` and `on_accent` are the product's one colour choice.
+    pub text: ui.Color
+    pub muted_text: ui.Color
+    pub surface: ui.Color
+    pub surface_raised: ui.Color
+    pub border: ui.Color
+    pub error: ui.Color
+    // Ink that reads on the error colour. Separate from `on_accent` so a product
+    // changing its accent can never change destructive contrast.
+    pub on_error: ui.Color
+    pub accent: ui.Color
+    pub on_accent: ui.Color
+    pub scrim: ui.Color
+}
+
+fn step(size_pt: f32, face: u8, letter_spacing: f32, line_height: f32) -> TypeStep {
+    TypeStep { size_pt, face, letter_spacing, line_height }
+}
+
+/// The shared type scale and geometry, identical across appearances; only the colour
+/// roles differ between Dark and Light.
+fn base(mode: Mode) -> Theme {
+    Theme {
+        mode,
+        caption: step(14.0, ui.FACE_REGULAR, 0.1, 1.35),
+        secondary: step(17.0, ui.FACE_REGULAR, 0.0, 1.4),
+        body: step(18.0, ui.FACE_REGULAR, 0.0, 1.4),
+        card_body: step(17.0, ui.FACE_REGULAR, 0.0, 1.4),
+        card_title: step(19.0, ui.FACE_MEDIUM, -0.2, 1.25),
+        title: step(22.0, ui.FACE_MEDIUM, -0.4, 1.2),
+        display: step(28.0, ui.FACE_MEDIUM, -0.6, 1.15),
+        text: ui.Color.clear(),
+        muted_text: ui.Color.clear(),
+        surface: ui.Color.clear(),
+        surface_raised: ui.Color.clear(),
+        border: ui.Color.clear(),
+        error: ui.Color.clear(),
+        on_error: ui.Color.clear(),
+        accent: ui.Color.clear(),
+        on_accent: ui.Color.clear(),
+        scrim: ui.Color.clear(),
+    }
+}
+
+/// The default dark token set, with the default accent. Products override the accent
+/// and font through `with_accent` / `with_font`.
+pub fn Theme.dark() -> Theme {
+    let t = base(.Dark)
+    t.text = ui.Color.srgb(242u8, 242u8, 237u8, 1.0)
+    t.muted_text = ui.Color.srgb(167u8, 167u8, 160u8, 1.0)
+    t.surface = ui.Color.srgb(18u8, 18u8, 22u8, 1.0)
+    t.surface_raised = ui.Color.srgb(28u8, 28u8, 33u8, 1.0)
+    t.border = ui.Color.srgb(255u8, 255u8, 255u8, 0.14)
+    t.error = ui.Color.srgb(255u8, 107u8, 94u8, 1.0)
+    t.on_error = ui.Color.srgb(16u8, 19u8, 26u8, 1.0)
+    t.accent = ui.Color.srgb(122u8, 162u8, 247u8, 1.0)
+    t.on_accent = ui.Color.srgb(16u8, 19u8, 26u8, 1.0)
+    t.scrim = ui.Color.srgb(0u8, 0u8, 0u8, 0.6)
+    t
+}
+
+/// The default light token set, with the default accent.
+pub fn Theme.light() -> Theme {
+    let t = base(.Light)
+    t.text = ui.Color.srgb(23u8, 23u8, 28u8, 1.0)
+    t.muted_text = ui.Color.srgb(92u8, 92u8, 87u8, 1.0)
+    t.surface = ui.Color.srgb(250u8, 250u8, 246u8, 1.0)
+    t.surface_raised = ui.Color.srgb(255u8, 255u8, 255u8, 1.0)
+    t.border = ui.Color.srgb(0u8, 0u8, 0u8, 0.12)
+    t.error = ui.Color.srgb(198u8, 47u8, 36u8, 1.0)
+    t.on_error = ui.Color.srgb(255u8, 255u8, 255u8, 1.0)
+    t.accent = ui.Color.srgb(59u8, 111u8, 212u8, 1.0)
+    t.on_accent = ui.Color.srgb(255u8, 255u8, 255u8, 1.0)
+    t.scrim = ui.Color.srgb(0u8, 0u8, 0u8, 0.45)
+    t
+}
+
+/// Resolve the token set for a Blood UI theme (the value hosts switch on).
+pub fn Theme.for_ui_theme(mode: ui.tokens.Theme) -> Theme {
+    match mode {
+        .Dark => Theme.dark()
+        .Light => Theme.light()
+    }
+}
+
+/// The product's colour choice: replace the accent and the colour that reads on it.
+/// Nothing else about the token set changes.
+pub fn Theme.with_accent(move t: Theme, accent: ui.Color, on_accent: ui.Color) -> Theme {
+    t.accent = accent
+    t.on_accent = on_accent
+    t
+}
+
+/// The product's font choice: a family name, or "" for the platform default. Products
+/// set the font only through here; components never name a family themselves.
+pub fn Theme.with_font(move t: Theme, family: str) -> Theme {
+    t.font_family = family.clone()
+    t
+}
+
+/// The `ui.Font` for one type step: the step's size and weight, left-aligned. The
+/// theme's letter spacing rides on the step for engines that expose it; `ui.Font`
+/// has no letter-spacing field in Blood v0.0.22, so it is carried as data only.
+pub fn Theme.font(t: Theme, s: TypeStep) -> ui.Font {
+    ui.Font { scale: 1.0, face: s.face, size_pt: s.size_pt, align: ui.TextAlign.Left, explicit_face: true }
+}
+
+/// Button text for a button sitting in text of the given step: one step smaller than
+/// the nearby text, per the settled typography rule. Body context gives the secondary
+/// step; caption context stays at caption (nothing smaller exists on the scale).
+pub fn Theme.button_step(t: Theme, near: TypeStep) -> TypeStep {
+    if near.size_pt >= t.body.size_pt { t.secondary } else { t.caption }
+}

@@ -37,6 +37,7 @@ packaging tooling.
 | oxide | pkg/oxide | Small facade re-exporting the supported single-window runtime entry |
 | oxide.app | pkg/oxide.app | Runtime: App trait (draw/update/on_event), Cmds/effects, Host contract, Launch, native run loop over ui.Window/ui.Scene |
 | oxide.test | pkg/oxide.test | Deterministic harness: frame stepping, scripted key/text/IME/pointer/wheel/resize/tick, element rect lookup, layout snapshots, recording backend |
+| oxide.theme | pkg/oxide.theme | Kit foundation (Phase 3, in progress): one resolved token set (type scale, spacing, colour roles) every kit component reads; products set accent and font only |
 | terminal | apps/terminal | Modern terminal app built on ui.terminal.PaneState, tabs, recursive split panes, palette, settings, configurable keybindings, shell integration, selection/copy/paste, search, IME |
 | terminal.android | hosts/android | Android NativeActivity entry, vendored Blood Android C host, Kotlin Activity/View host, narrow JNI bridge |
 | oxide.tool | tools/oxide | Blood-written CLI: test, build-android, build-mac, run-linux |
@@ -141,7 +142,7 @@ hosts are intentionally out of scope for slice 1.
 | 0 — Foundations | Workspace/package layout, pinned Blood revision, docs, facade, headless test skeleton | Done for terminal slice 1 |
 | 1 — Terminal slice | oxide.app runtime, oxide.test harness, terminal app on Blood terminal stack, Kotlin Android host, Blood packaging CLI | Implemented; Android runtime smoke-tested on x86_64 emulator; physical-device/arm64 and macOS verification remain |
 | 2 — Broader hosts | iOS, Windows, Linux, Web/WASM hosts; Android device/emulator CI; macOS signed release | Planned |
-| 3 — Services & kit | oxide.kit/theme/nav/platform contracts, component breadth | Planned |
+| 3 — Services & kit | oxide.kit/theme/nav/platform contracts, component breadth | In progress: oxide.theme landed; components and oxide.nav follow |
 | 4 — Dev tools | oxide new/dev/snap CLI, editor integration, packaging automation | Planned |
 | 5 — Public release | Stable contracts, release process, license/NOTICE review | Planned |
 

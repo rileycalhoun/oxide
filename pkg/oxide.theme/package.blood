@@ -1,0 +1,11 @@
+/// Oxide theme tokens: the single token set every kit component reads (Phase 3 kit).
+Package {
+    name: "oxide.theme"
+    version: "0.1.0"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+}

@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Invariant tests for oxide.theme: the settled typography and geometry rules the
+/// token values must keep, for both appearances.
+namespace oxide.theme
+
+test "type scale is small, ordered, and keeps the settled relations" {
+    let t = Theme.dark()
+    assert t.caption.size_pt < t.secondary.size_pt
+    assert t.secondary.size_pt < t.body.size_pt
+    assert t.body.size_pt < t.card_title.size_pt
+    assert t.card_title.size_pt < t.title.size_pt
+    assert t.title.size_pt < t.display.size_pt
+    // Secondary text is one step below body; card titles sit below section headings.
+    assert t.secondary.size_pt == t.body.size_pt - 1.0
+    assert t.card_title.size_pt < t.title.size_pt
+    // Body is the app body size from the settled checklist.
+    assert t.body.size_pt == 18.0
+}
+
+test "card body text is one point below body text outside cards" {
+    let t = Theme.dark()
+    assert t.card_body.size_pt == t.body.size_pt - 1.0
+    assert t.card_body.face == t.body.face
+    let l = Theme.light()
+    assert l.card_body.size_pt == l.body.size_pt - 1.0
+}
+
+test "weights are only 400 or 500, and letter spacing tightens as type grows" {
+    let t = Theme.light()
+    let steps = [t.caption, t.secondary, t.body, t.card_title, t.title, t.display]
+    for s in steps {
+        assert s.face == ui.FACE_REGULAR || s.face == ui.FACE_MEDIUM
+    }
+    assert t.body.face == ui.FACE_REGULAR
+    assert t.display.letter_spacing < t.title.letter_spacing
+    assert t.title.letter_spacing < t.body.letter_spacing
+    // Large headings get tight line height; body stays open.
+    assert t.display.line_height < t.body.line_height
+}
+
+test "spacing is one harmonious scale and the target floor holds" {
+    let t = Theme.dark()
+    assert t.space_xs < t.space_sm && t.space_sm < t.space_md && t.space_md < t.space_lg
+    assert t.space_lg < t.space_xl && t.space_xl < t.space_xxl
+    assert t.min_target == 48.0
+    assert t.radius_sm < t.radius_lg
+}
+
+test "dark and light share the scale and differ only in colour roles" {
+    let d = Theme.dark()
+    let l = Theme.light()
+    assert d.body.size_pt == l.body.size_pt && d.display.size_pt == l.display.size_pt
+    assert d.mode is .Dark && l.mode is .Light
+    // Text reads brighter than muted text on dark, darker than muted on light.
+    assert d.text != d.muted_text && l.text != l.muted_text
+    assert d.surface != d.surface_raised && l.surface != l.surface_raised
+}
+
+test "a product sets accent and font only; the rest of the set is untouched" {
+    let custom = Theme.with_accent(move Theme.dark(), ui.Color.srgb(10u8, 20u8, 30u8, 1.0), ui.Color.srgb(250u8, 250u8, 250u8, 1.0))
+    assert custom.accent == ui.Color.srgb(10u8, 20u8, 30u8, 1.0)
+    assert custom.on_accent == ui.Color.srgb(250u8, 250u8, 250u8, 1.0)
+    assert custom.text == Theme.dark().text && custom.body.size_pt == Theme.dark().body.size_pt
+    let f = Theme.with_font(move custom, "Example Sans")
+    assert f.font_family == "Example Sans"
+    assert f.accent == ui.Color.srgb(10u8, 20u8, 30u8, 1.0)
+}
+
+test "accent changes never touch the error colours" {
+    let custom = Theme.with_accent(move Theme.dark(), ui.Color.srgb(10u8, 20u8, 30u8, 1.0), ui.Color.srgb(250u8, 250u8, 250u8, 1.0))
+    assert custom.error == Theme.dark().error
+    assert custom.on_error == Theme.dark().on_error
+    // The on_error ink is a real colour in both appearances, distinct from the fill.
+    assert Theme.dark().on_error != Theme.dark().error
+    assert Theme.light().on_error != Theme.light().error
+}
+
+test "button text sits one step below the nearby text" {
+    let t = Theme.dark()
+    assert t.button_step(t.body).size_pt == t.secondary.size_pt
+    assert t.button_step(t.title).size_pt == t.secondary.size_pt
+    assert t.button_step(t.caption).size_pt == t.caption.size_pt
+}
+
+test "font helper carries the step's size and weight" {
+    let t = Theme.dark()
+    let f = t.font(t.title)
+    assert f.size_pt == t.title.size_pt && f.face == t.title.face
+    assert f.explicit_face
+}
