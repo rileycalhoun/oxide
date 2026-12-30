@@ -25,8 +25,8 @@ packaging tooling.
 3. **Cross-platform by construction.** Shared app code stays platform-agnostic; hosts supply
    surfaces, insets, IME, Back, lifecycle, and input details.
 4. **Effects over globals.** Platform access goes through Blood needs/fails/services/layers/provide.
-   Clipboard, host title, IME cursor, and lifecycle effects are explicit in oxide.app and
-   replaceable in tests.
+   Clipboard, host title, IME cursor, screen-reader announcements, and lifecycle effects are
+   explicit in oxide.app and replaceable in tests.
 5. **Testable and deterministic by default.** oxide.test steps frames through ui.Scene and any
    ui.engine.Backend with scripted input, element/rect lookup, and snapshot assertions.
 
@@ -146,7 +146,7 @@ hosts are intentionally out of scope for slice 1.
 | 0 — Foundations | Workspace/package layout, pinned Blood revision, docs, facade, headless test skeleton | Done for terminal slice 1 |
 | 1 — Terminal slice | oxide.app runtime, oxide.test harness, terminal app on Blood terminal stack, Kotlin Android host, Blood packaging CLI | Implemented; Android runtime smoke-tested on x86_64 emulator; physical-device/arm64 and macOS verification remain |
 | 2 — Broader hosts | iOS, Windows, Linux, Web/WASM hosts; Android device/emulator CI; macOS signed release | Planned |
-| 3 — Services & kit | oxide.kit/theme/nav/platform contracts, component breadth | In progress: oxide.theme, oxide.button, oxide.field, oxide.dialog, and oxide.appbar landed; remaining components and oxide.nav follow |
+| 3 — Services & kit | oxide.kit/theme/nav/platform contracts, component breadth | In progress: oxide.theme, oxide.button, oxide.field, oxide.dialog, and oxide.appbar landed, plus the oxide.app announce host effect; remaining components and oxide.nav follow |
 | 4 — Dev tools | oxide new/dev/snap CLI, editor integration, packaging automation | Planned |
 | 5 — Public release | Stable contracts, release process, license/NOTICE review | Planned |
 

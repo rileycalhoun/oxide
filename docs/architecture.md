@@ -33,7 +33,7 @@ Android Kotlin host glue, and build tooling.
 | Package | Path | Responsibility |
 | --- | --- | --- |
 | oxide | pkg/oxide | Facade forwarding oxide.app.run; intentionally small |
-| oxide.app | pkg/oxide.app | State/messages/view/update trait, explicit Cmds host effects, Host contract, lifecycle Events, deterministic stepping, native single-window run loop over ui.Window/ui.Scene |
+| oxide.app | pkg/oxide.app | State/messages/view/update trait, explicit Cmds host effects (clipboard, title, IME cursor, announcements, and more), Host contract, lifecycle Events, deterministic stepping, native single-window run loop over ui.Window/ui.Scene |
 | oxide.test | pkg/oxide.test | Harness over ui.Scene with recording ui.engine.Backend, scripted input/IME/pointer/wheel/resize/tick, element rect lookup, deterministic layout snapshots |
 | oxide.theme | pkg/oxide.theme | One resolved token set (type scale, spacing steps, colour roles for dark and light) that every kit component reads; a product sets the accent and the font only |
 | oxide.button | pkg/oxide.button | The kit Button: variant and enabled state resolved to paint from oxide.theme tokens, drawn as one focusable row with a real text label and an optional leading icon glyph |

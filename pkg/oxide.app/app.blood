@@ -47,6 +47,7 @@ pub enum HostEffect {
     SetImeCursor(ui.ImeCursor)
     ClearImeCursor
     Bell
+    Announce(str)
     SetCursor(ui.PointerCursor)
     SetAppearance(Appearance)
     RequestTick
@@ -68,7 +69,7 @@ pub struct Host {
     pub wants_tick: bool = false
     pub quit: bool = false
     priv paste_pending: bool = false
-    priv paste_sampled: bool = false
+    priv announce_queue: Vec<str> = []
     priv events: Vec<Event> = []
     priv title_dirty: bool = false
     priv clipboard_dirty: bool = false
@@ -84,25 +85,17 @@ pub fn Host.headless(width: f32, height: f32) -> Host {
 pub fn Host.quit(mut h: Host) { h.quit = true }
 pub fn Host.request_tick(mut h: Host) { h.wants_tick = true }
 pub fn Host.bell(mut h: Host) { h.bells += 1u64 }
+pub fn Host.announce(mut h: Host, text: str) {
+    h.announce_queue.push(text.clone())
+}
 pub fn Host.copy_text(mut h: Host, text: str) {
     h.clipboard = text.clone()
     h.clipboard_dirty = true
 }
-/// Request an OS clipboard sample. `pump` only emits `Event.Clipboard` after a sample is ready.
-pub fn Host.request_paste(mut h: Host) {
-    h.paste_pending = true
-    h.paste_sampled = false
-}
-/// Cancel a pending paste request without emitting a clipboard event.
-pub fn Host.cancel_paste(mut h: Host) {
-    h.paste_pending = false
-    h.paste_sampled = false
-}
+pub fn Host.request_paste(mut h: Host) { h.paste_pending = true }
 pub fn Host.set_title(mut h: Host, title: str) {
-    if h.title != title {
-        h.title = title.clone()
-        h.title_dirty = true
-    }
+    h.title = title.clone()
+    h.title_dirty = true
 }
 pub fn Host.set_ime_cursor(mut h: Host, cursor: ui.ImeCursor) {
     h.ime_cursor = .Some(cursor)
@@ -113,16 +106,12 @@ pub fn Host.clear_ime_cursor(mut h: Host) {
     h.ime_dirty = true
 }
 pub fn Host.set_cursor(mut h: Host, cursor: ui.PointerCursor) {
-    if h.cursor != cursor {
-        h.cursor = cursor
-        h.cursor_dirty = true
-    }
+    h.cursor = cursor
+    h.cursor_dirty = true
 }
 pub fn Host.set_appearance(mut h: Host, appearance: Appearance) {
-    if h.appearance != appearance {
-        h.appearance = appearance
-        h.appearance_dirty = true
-    }
+    h.appearance = appearance
+    h.appearance_dirty = true
 }
 
 /// True when update/lifecycle queued a clipboard write that has not been mirrored to a native host.
@@ -135,15 +124,21 @@ pub fn Host.take_clipboard_write(mut h: Host) -> Option<str> {
     Option<str>.Some(h.clipboard.clone())
 }
 
-/// True while a paste request awaits a clipboard read (before sync_native samples it and pump
-/// turns the sample into an Event.Clipboard).
+/// True while a paste request awaits a clipboard read (before pump turns it into an Event.Clipboard).
 pub fn Host.paste_requested(h: Host) -> bool { h.paste_pending }
 
-/// Seed the host clipboard cache from the platform pasteboard and mark the paste sample ready for
-/// pump to deliver.
+/// True when announcements queued by update have not been delivered to a native host yet.
+pub fn Host.announcements_pending(h: Host) -> bool { !h.announce_queue.is_empty() }
+
+/// Consume the queued announcements, in the order they were queued, for delivery
+/// to the native host's screen reader.
+pub fn Host.take_announcements(mut h: Host) -> Vec<str> {
+    std.mem.replace(mut h.announce_queue, Vec.new<str>())
+}
+
+/// Seed the host clipboard cache from the platform pasteboard before pump delivers a paste event.
 pub fn Host.set_clipboard(mut h: Host, text: str) {
     h.clipboard = text.clone()
-    h.paste_sampled = true
 }
 
 fn Host.apply(mut h: Host, move eff: HostEffect) {
@@ -155,6 +150,7 @@ fn Host.apply(mut h: Host, move eff: HostEffect) {
         .SetImeCursor(cursor) => h.set_ime_cursor(cursor)
         .ClearImeCursor => h.clear_ime_cursor()
         .Bell => h.bell()
+        .Announce(text) => h.announce(text)
         .SetCursor(cursor) => h.set_cursor(cursor)
         .SetAppearance(a) => h.set_appearance(a)
         .RequestTick => h.request_tick()
@@ -185,6 +181,9 @@ pub fn Cmds.set_title<Msg>(mut c: Cmds<Msg>, title: str) { c.host.push(HostEffec
 pub fn Cmds.set_ime_cursor<Msg>(mut c: Cmds<Msg>, cursor: ui.ImeCursor) { c.host.push(HostEffect.SetImeCursor(cursor)) }
 pub fn Cmds.clear_ime_cursor<Msg>(mut c: Cmds<Msg>) { c.host.push(HostEffect.ClearImeCursor) }
 pub fn Cmds.bell<Msg>(mut c: Cmds<Msg>) { c.host.push(HostEffect.Bell) }
+/// Queue a spoken announcement for the host's screen reader, delivered politely (it does
+/// not interrupt current speech). For completed actions announced in words, e.g. a delete.
+pub fn Cmds.announce<Msg>(mut c: Cmds<Msg>, text: str) { c.host.push(HostEffect.Announce(text.clone())) }
 pub fn Cmds.set_cursor<Msg>(mut c: Cmds<Msg>, cursor: ui.PointerCursor) { c.host.push(HostEffect.SetCursor(cursor)) }
 pub fn Cmds.set_appearance<Msg>(mut c: Cmds<Msg>, appearance: Appearance) { c.host.push(HostEffect.SetAppearance(appearance)) }
 pub fn Cmds.request_tick<Msg>(mut c: Cmds<Msg>) { c.host.push(HostEffect.RequestTick) }
@@ -208,18 +207,23 @@ pub fn Runtime.new<S, Msg>(move state: S, width: f32, height: f32) -> Runtime<S,
     Runtime<S, Msg> { state: move state, host: Host.headless(width, height) }
 }
 
+priv fn take_cmds<S, Msg>(mut rt: Runtime<S, Msg>, move c: Cmds<Msg>) -> ui.Cmds<Msg> {
+    for eff in move c.host {
+        rt.host.apply(move eff)
+    }
+    move c.ui_cmds
+}
+
 /// Queue one lifecycle event for the next pump.
 pub fn Runtime.push_event<S, Msg>(mut rt: Runtime<S, Msg>, move ev: Event) {
     rt.host.events.push(move ev)
 }
 
-/// Deliver queued host events (including clipboard reads requested by `request_paste` once
-/// `sync_native` or `set_clipboard` has sampled them), then invalidate the scene when state or
-/// layout may have changed.
+/// Deliver queued host events (including clipboard reads requested by `request_paste`), then
+/// invalidate the scene when state or layout may have changed.
 pub fn pump<S: App<Msg>, Msg>(mut scene: ui.Scene<Msg>, mut rt: Runtime<S, Msg>) {
-    if rt.host.paste_pending && rt.host.paste_sampled {
+    if rt.host.paste_pending {
         rt.host.paste_pending = false
-        rt.host.paste_sampled = false
         let text: str = rt.host.clipboard.clone()
         rt.host.events.push(Event.Clipboard { text })
     }
@@ -319,10 +323,9 @@ fn Host.sync_native(mut h: Host, mut sh: ui.Window) needs { ui.WindowHost } {
         let _ = sh.clipboard_write(h.clipboard)
         h.clipboard_dirty = false
     }
-    if h.paste_pending && !h.paste_sampled {
-        match sh.clipboard_read() {
-            .Some(text) => h.set_clipboard(text)
-            .None => h.cancel_paste()
+    if h.paste_pending {
+        if sh.clipboard_read() is .Some(text) {
+            h.clipboard = text.clone()
         }
     }
     if h.ime_dirty {
@@ -336,6 +339,12 @@ fn Host.sync_native(mut h: Host, mut sh: ui.Window) needs { ui.WindowHost } {
     if h.cursor_dirty {
         let _ = sh.set_cursor(h.cursor)
         h.cursor_dirty = false
+    }
+    if !h.announce_queue.is_empty() {
+        let pending = std.mem.replace(mut h.announce_queue, Vec.new<str>())
+        for text in move pending {
+            let _ = sh.a11y_announce(text, true)
+        }
     }
 }
 
