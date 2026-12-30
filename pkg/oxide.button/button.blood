@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Oxide kit Button (oxide.button): the one button every product surface uses. The label
+/// is always real text in words; an optional leading icon glyph is drawn before the label
+/// and never instead of it. All sizes, colours, and radii come from `oxide.theme` tokens:
+/// height is the theme's `min_target` (the 48dp accessibility floor), the corner radius is
+/// `radius_sm` (never a capsule, so a button in a bar never reads as a pill), and the text
+/// is the theme's button step, one step below nearby body text. Hover and pressed feedback
+/// ride on `ui.Style`'s hover/pressed fields, resolved from the same tokens. A disabled
+/// button paints in muted tokens, keeps its label as readable text (apps word the label
+/// with the reason where it matters, for example "Send (offline)"), and sends nothing on
+/// press. The component declares no animation of its own, so reduced-motion hosts lose
+/// nothing. Apps compose buttons in draw order, which is the focus order.
+namespace oxide.button
+
+/// The three settled button kinds. Destructive is the error colour; there is no other
+/// variant axis (no sizes, no shapes) so surfaces cannot drift apart.
+@derive(Copy, Eq, Show)
+pub enum Variant {
+    Primary
+    Secondary
+    Destructive
+}
+
+/// Paint and geometry for one button in one state, resolved from theme tokens. Kept as
+/// plain data so tests can assert the token mapping without rendering a frame.
+pub struct Paint {
+    pub bg: ui.Color
+    pub hover_bg: ui.Color
+    pub pressed_bg: ui.Color
+    pub fg: ui.Color
+    pub border: ui.Color
+    pub radius: f32
+    pub height: f32
+    pub font: ui.Font
+    pub text_h: f32
+}
+
+/// Resolve a variant and enabled flag to paint, entirely from `t`'s tokens. Hover shifts
+/// the fill a step toward the on-fill colour and pressed shifts it further, so feedback
+/// exists on every variant without inventing new colours. Disabled ignores the variant:
+/// muted text on the raised surface, with hover and pressed equal to the resting fill
+/// because a disabled button has no feedback states.
+pub fn resolve(t: oxide.theme.Theme, variant: Variant, enabled: bool) -> Paint {
+    let step = t.button_step(t.body)
+    let font = t.font(step)
+    font.align = ui.TextAlign.Center
+    let base = Paint {
+        bg: t.surface_raised,
+        hover_bg: t.surface_raised,
+        pressed_bg: t.surface_raised,
+        fg: t.text,
+        border: t.border,
+        radius: t.radius_sm,
+        height: t.min_target,
+        font,
+        text_h: step.size_pt * step.line_height,
+    }
+    if !enabled {
+        base.fg = t.muted_text
+        return base
+    }
+    match variant {
+        .Primary => {
+            base.bg = t.accent
+            base.hover_bg = ui.Color.mix_srgb(t.accent, t.on_accent, 0.10)
+            base.pressed_bg = ui.Color.mix_srgb(t.accent, t.on_accent, 0.22)
+            base.fg = t.on_accent
+            base.border = t.accent
+            base
+        }
+        .Secondary => {
+            base.hover_bg = ui.Color.mix_srgb(t.surface_raised, t.text, 0.08)
+            base.pressed_bg = ui.Color.mix_srgb(t.surface_raised, t.text, 0.16)
+            base
+        }
+        .Destructive => {
+            base.bg = t.error
+            base.hover_bg = ui.Color.mix_srgb(t.error, t.on_error, 0.10)
+            base.pressed_bg = ui.Color.mix_srgb(t.error, t.on_error, 0.22)
+            base.fg = t.on_error
+            base.border = t.error
+            base
+        }
+    }
+}
+
+/// Draw one button. `key` names the button element; the label element is `"<key>_label"`
+/// and the icon element `"<key>_icon"`. `icon` is an optional glyph string drawn before
+/// the label; the label is drawn either way. When `enabled` is false no click message is
+/// attached, so a press delivers nothing. Generic over the app's `Msg`, in the oxide.app
+/// idiom: the app passes the message it wants back on press.
+pub fn button<Msg>(
+    mut v: ui.View<Msg>,
+    t: oxide.theme.Theme,
+    key: str,
+    label: str,
+    icon: Option<str>,
+    variant: Variant,
+    enabled: bool,
+    move msg: Msg,
+) {
+    let p = resolve(t, variant, enabled)
+    let st = v.style(ui.Style {
+        bg: .Some(p.bg),
+        hover_bg: .Some(p.hover_bg),
+        pressed_bg: .Some(p.pressed_bg),
+        border: .Some(p.border),
+        border_w: 1.0,
+        radius: p.radius,
+        pad: ui.Insets { left: t.space_lg, top: 0.0, right: t.space_lg, bottom: 0.0 },
+        clip_children: true,
+    })
+    let gap = match icon { .Some(_) => t.space_sm, .None => 0.0 }
+    v.row(key, ui.Box {
+        style: st,
+        w: .Hug,
+        h: .Fixed { pt: p.height },
+        align: .Center,
+        justify: .Center,
+        gap,
+    }) { mut v =>
+        let ts = v.style(ui.Style {
+            color: .Some(p.fg),
+            hover_color: .Some(p.fg),
+            pressed_color: .Some(p.fg),
+            font: p.font,
+            clip_children: true,
+            inherit_hover: true,
+        })
+        match icon {
+            .Some(glyph) => {
+                let ik = std.text.concat(key, "_icon")
+                v.text_box(ik, glyph, .Hug, .Fixed { pt: p.text_h }, ts)
+            }
+            .None => {}
+        }
+        let lk = std.text.concat(key, "_label")
+        v.text_box(lk, label, .Hug, .Fixed { pt: p.text_h }, ts)
+    }
+    if enabled {
+        v.on_click(move msg)
+    }
+}

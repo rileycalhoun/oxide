@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Tests for oxide.button: pure token-resolution invariants first, then oxide.test
+/// harness tests over a tiny app that renders every variant and state and receives
+/// scripted presses.
+namespace oxide.button
+
+// ---- Pure resolution tests (no rendering) ----
+
+test "every variant and state resolves to the theme's target height and small radius" {
+    let t = oxide.theme.Theme.dark()
+    for variant in [Variant.Primary, Variant.Secondary, Variant.Destructive] {
+        for enabled in [true, false] {
+            let p = resolve(t, variant, enabled)
+            assert p.height == t.min_target
+            assert p.height == 48.0
+            assert p.radius == t.radius_sm
+            // radius_sm is a fixed corner radius, never half the height (a capsule).
+            assert p.radius < p.height / 2.0
+        }
+    }
+}
+
+test "variant fills and inks come from the matching colour roles" {
+    let t = oxide.theme.Theme.dark()
+    let primary = resolve(t, .Primary, true)
+    assert primary.bg == t.accent && primary.fg == t.on_accent
+    let secondary = resolve(t, .Secondary, true)
+    assert secondary.bg == t.surface_raised && secondary.fg == t.text
+    assert secondary.border == t.border
+    let destructive = resolve(t, .Destructive, true)
+    assert destructive.bg == t.error && destructive.fg == t.on_error
+}
+
+test "hover and pressed fills differ from resting on every enabled variant" {
+    let t = oxide.theme.Theme.light()
+    for variant in [Variant.Primary, Variant.Secondary, Variant.Destructive] {
+        let p = resolve(t, variant, true)
+        assert p.hover_bg != p.bg
+        assert p.pressed_bg != p.bg
+        assert p.pressed_bg != p.hover_bg
+    }
+}
+
+test "disabled resolves muted with no feedback states, for every variant" {
+    let t = oxide.theme.Theme.dark()
+    for variant in [Variant.Primary, Variant.Secondary, Variant.Destructive] {
+        let p = resolve(t, variant, false)
+        assert p.fg == t.muted_text
+        assert p.bg == t.surface_raised
+        assert p.hover_bg == p.bg && p.pressed_bg == p.bg
+    }
+}
+
+test "button text is the theme's button step, one below body" {
+    let t = oxide.theme.Theme.dark()
+    let p = resolve(t, .Primary, true)
+    assert p.font.size_pt == t.secondary.size_pt
+    assert p.font.size_pt < t.body.size_pt
+    assert p.text_h > p.font.size_pt
+}
+
+// ---- Harness tests (oxide.test) ----
+
+@derive(Copy, Eq, Show)
+enum TestMsg {
+    Tap(u64)
+}
+
+@derive(Copy, Eq, Show)
+struct TestApp {
+    taps: u64 = 0u64
+    last: u64 = 0u64
+}
+
+impl oxide.app.App<TestMsg> for TestApp {
+    fn draw(s: TestApp, mut v: ui.View<TestMsg>) {
+        let t = oxide.theme.Theme.dark()
+        let root_st = v.style(ui.Style { bg: .Some(t.surface) })
+        v.col("btn_app", ui.Box { style: root_st, w: .Fill, h: .Fill, align: .Start, justify: .Start, gap: 8.0 }) { mut v =>
+            button(mut v, t, "btn_primary", "Save", .None, .Primary, true, TestMsg.Tap(1u64))
+            button(mut v, t, "btn_secondary", "Cancel", .None, .Secondary, true, TestMsg.Tap(2u64))
+            button(mut v, t, "btn_destructive", "Delete", .None, .Destructive, true, TestMsg.Tap(3u64))
+            button(mut v, t, "btn_icon", "Retry", .Some("↻"), .Secondary, true, TestMsg.Tap(4u64))
+            button(mut v, t, "btn_disabled", "Send (offline)", .None, .Primary, false, TestMsg.Tap(5u64))
+        }
+    }
+
+    fn on_event(mut s: TestApp, ev: oxide.app.Event, mut host: oxide.app.Host) {
+        let _ = s
+        let _ = ev
+        let _ = host
+    }
+
+    fn update(mut s: TestApp, msg: TestMsg, mut cmds: oxide.app.Cmds<TestMsg>) {
+        let _ = cmds
+        match msg {
+            .Tap(n) => {
+                s.taps += 1u64
+                s.last = n
+            }
+        }
+    }
+}
+
+fn boot() -> (oxide.app.Runtime<TestApp, TestMsg>, oxide.test.Harness<TestMsg>) {
+    let rt: oxide.app.Runtime<TestApp, TestMsg> = oxide.app.Runtime.new(TestApp {}, 360.0, 480.0)
+    let harness = oxide.test.Harness.new<TestMsg>(512u64, 360.0, 480.0)
+    (move rt, move harness)
+}
+
+fn app_root() -> ui.Id { ui.Id.root().child("btn_app") }
+
+fn press(mut h: oxide.test.Harness<TestMsg>, mut rt: oxide.app.Runtime<TestApp, TestMsg>, id: ui.Id) {
+    let r = h.expect_rect(id)
+    let cx = r.x + r.w / 2.0
+    let cy = r.y + r.h / 2.0
+    let _ = h.down(mut rt, cx, cy)
+    let _ = h.up(mut rt, cx, cy)
+}
+
+test "harness renders every button at the 48dp floor with its label present" {
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    let root = app_root()
+    for key in ["btn_primary", "btn_secondary", "btn_destructive", "btn_icon", "btn_disabled"] {
+        let r = h.expect_rect(root.child(key))
+        assert r.h == 48.0
+        assert h.has(root.child(key).child(std.text.concat(key, "_label")))
+    }
+    // The icon is an extra element before the label, never a replacement for it.
+    let icon_btn = root.child("btn_icon")
+    assert h.has(icon_btn.child("btn_icon_icon"))
+    assert h.has(icon_btn.child("btn_icon_label"))
+    let icon_r = h.expect_rect(icon_btn.child("btn_icon_icon"))
+    let label_r = h.expect_rect(icon_btn.child("btn_icon_label"))
+    assert icon_r.x < label_r.x
+}
+
+test "press on an enabled button delivers its message" {
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    press(mut h, mut rt, app_root().child("btn_primary"))
+    assert rt.state.taps == 1u64 && rt.state.last == 1u64
+    press(mut h, mut rt, app_root().child("btn_destructive"))
+    assert rt.state.taps == 2u64 && rt.state.last == 3u64
+}
+
+test "press on a disabled button delivers nothing" {
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    press(mut h, mut rt, app_root().child("btn_disabled"))
+    assert rt.state.taps == 0u64
+}
