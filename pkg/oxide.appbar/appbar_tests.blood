@@ -1,0 +1,200 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Tests for oxide.appbar: pure token/inset resolution first, then oxide.test
+/// harness tests over a tiny app whose bar state (host insets, whether the menu
+/// is open) lives in the app, as real callers keep it. Selecting a menu item
+/// closes the menu in the app's update, the documented caller pattern.
+namespace oxide.appbar
+
+// ---- Pure resolution tests (no rendering) ----
+
+test "bar geometry resolves from the theme tokens with zero insets" {
+    let t = oxide.theme.Theme.dark()
+    let p = resolve(t, ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 })
+    assert p.content_h == t.min_target
+    assert p.bar_h == t.min_target + t.space_sm
+    assert p.pad_top == 0.0 && p.pad_bottom == t.space_sm
+    assert p.pad_left == t.space_lg && p.pad_right == t.space_lg
+    assert p.title_font.size_pt == t.title.size_pt
+    assert p.title_fg == t.text && p.bg == t.surface
+    assert p.menu_top == p.bar_h + t.space_sm
+    assert p.item_h == t.min_target
+    // Menu item text follows the button step rule (one step below body).
+    assert p.item_font.size_pt == t.secondary.size_pt
+    let btn = oxide.button.resolve(t, .Secondary, true)
+    assert p.item_hover_bg == btn.hover_bg && p.item_pressed_bg == btn.pressed_bg
+}
+
+test "host insets shift the bar geometry and the menu offset" {
+    let t = oxide.theme.Theme.dark()
+    let p = resolve(t, ui.Insets { left: 10.0, top: 24.0, right: 6.0, bottom: 0.0 })
+    assert p.pad_top == 24.0
+    assert p.bar_h == 24.0 + t.min_target + t.space_sm
+    assert p.pad_left == t.space_lg + 10.0
+    assert p.pad_right == t.space_lg + 6.0
+    assert p.menu_top == p.bar_h + t.space_sm
+}
+
+// ---- Harness tests (oxide.test) ----
+
+@derive(Copy)
+enum TestMsg {
+    Action
+    Overflow
+    Close
+    PickA
+    PickB
+}
+
+@derive(Copy)
+struct TestApp {
+    insets: ui.Insets = ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 }
+    menu_open: bool = false
+    actions: u64 = 0u64
+    closes: u64 = 0u64
+    picks_a: u64 = 0u64
+    picks_b: u64 = 0u64
+}
+
+fn app_root() -> ui.Id { ui.Id.root().child("bar_app") }
+
+fn bar_id() -> ui.Id { app_root().child("content").child("bar") }
+
+fn menu_id() -> ui.Id { app_root().child("menu") }
+
+fn panel() -> ui.Id { menu_id().child("menu_panel") }
+
+impl oxide.app.App<TestMsg> for TestApp {
+    fn draw(s: TestApp, mut v: ui.View<TestMsg>) {
+        let t = oxide.theme.Theme.dark()
+        let root_st = v.style(ui.Style { bg: .Some(t.surface) })
+        v.stack("bar_app", ui.Box { style: root_st, w: .Fill, h: .Fill }) { mut v =>
+            v.col("content", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start }) { mut v =>
+                let action = Action { label: "Hire an agent", variant: .Primary, msg: TestMsg.Action }
+                bar(mut v, t, "bar", "Agents", s.insets, .Some(action), TestMsg.Overflow)
+            }
+            if s.menu_open {
+                let items: Vec<Item<TestMsg>> = [
+                    Item { label: "Settings", msg: TestMsg.PickA },
+                    Item { label: "Sign out", msg: TestMsg.PickB },
+                ]
+                menu(mut v, t, "menu", s.insets, move items, TestMsg.Close)
+            }
+        }
+    }
+
+    fn on_event(mut s: TestApp, ev: oxide.app.Event, mut host: oxide.app.Host) {
+        let _ = s
+        let _ = ev
+        let _ = host
+    }
+
+    fn update(mut s: TestApp, msg: TestMsg, mut cmds: oxide.app.Cmds<TestMsg>) {
+        let _ = cmds
+        match msg {
+            .Action => { s.actions += 1u64 }
+            .Overflow => { s.menu_open = true }
+            .Close => {
+                s.closes += 1u64
+                s.menu_open = false
+            }
+            .PickA => {
+                s.picks_a += 1u64
+                s.menu_open = false
+            }
+            .PickB => {
+                s.picks_b += 1u64
+                s.menu_open = false
+            }
+        }
+    }
+}
+
+fn boot(insets: ui.Insets) -> (oxide.app.Runtime<TestApp, TestMsg>, oxide.test.Harness<TestMsg>) {
+    let app = TestApp { insets }
+    let rt: oxide.app.Runtime<TestApp, TestMsg> = oxide.app.Runtime.new(app, 360.0, 480.0)
+    let harness = oxide.test.Harness.new<TestMsg>(512u64, 360.0, 480.0)
+    (move rt, move harness)
+}
+
+fn no_insets() -> ui.Insets { ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 } }
+
+fn press(mut h: oxide.test.Harness<TestMsg>, mut rt: oxide.app.Runtime<TestApp, TestMsg>, id: ui.Id) {
+    let r = h.expect_rect(id)
+    let cx = r.x + r.w / 2.0
+    let cy = r.y + r.h / 2.0
+    let _ = h.down(mut rt, cx, cy)
+    let _ = h.up(mut rt, cx, cy)
+}
+
+test "title, action, and overflow render at the target floor and the action delivers" {
+    let (rt, h) = boot(no_insets())
+    let _ = h.step(mut rt)
+    assert h.has(bar_id().child("bar_title"))
+    let action = h.expect_rect(bar_id().child("bar_action"))
+    let overflow = h.expect_rect(bar_id().child("bar_overflow"))
+    assert action.h == 48.0 && overflow.h == 48.0
+    press(mut h, mut rt, bar_id().child("bar_action"))
+    assert rt.state.actions == 1u64
+}
+
+test "the overflow button opens the menu with the caller's items" {
+    let (rt, h) = boot(no_insets())
+    let _ = h.step(mut rt)
+    press(mut h, mut rt, bar_id().child("bar_overflow"))
+    assert h.has(panel())
+    let a = h.expect_rect(panel().child("menu_item_0"))
+    let b = h.expect_rect(panel().child("menu_item_1"))
+    assert a.h == 48.0 && b.h == 48.0
+    assert h.has(panel().child("menu_item_0").child("menu_item_0_label"))
+    assert h.has(panel().child("menu_item_1").child("menu_item_1_label"))
+}
+
+test "selecting an item delivers its message and the caller closes the menu" {
+    let (rt, h) = boot(no_insets())
+    let _ = h.step(mut rt)
+    press(mut h, mut rt, bar_id().child("bar_overflow"))
+    press(mut h, mut rt, panel().child("menu_item_1"))
+    assert rt.state.picks_b == 1u64 && rt.state.picks_a == 0u64
+    // The item press is the item's alone: it must not also land as a scrim press.
+    assert rt.state.closes == 0u64
+    assert !h.has(panel())
+}
+
+test "Escape closes the menu without delivering an item message" {
+    let (rt, h) = boot(no_insets())
+    let _ = h.step(mut rt)
+    press(mut h, mut rt, bar_id().child("bar_overflow"))
+    assert h.has(panel())
+    let _ = h.key(mut rt, ui.KeyIn.Escape, ui.Mods {})
+    assert rt.state.closes == 1u64
+    assert rt.state.picks_a == 0u64 && rt.state.picks_b == 0u64
+    assert !h.has(panel())
+}
+
+test "a press on the scrim closes the menu" {
+    let (rt, h) = boot(no_insets())
+    let _ = h.step(mut rt)
+    press(mut h, mut rt, bar_id().child("bar_overflow"))
+    assert h.has(panel())
+    // Bottom-left corner: on the scrim, far from the panel at the top right.
+    let _ = h.down(mut rt, 8.0, 472.0)
+    let _ = h.up(mut rt, 8.0, 472.0)
+    assert rt.state.closes == 1u64
+    assert rt.state.picks_a == 0u64 && rt.state.picks_b == 0u64
+    assert !h.has(panel())
+}
+
+test "a top inset pushes the bar content down by that amount" {
+    let (rt0, h0) = boot(no_insets())
+    let _ = h0.step(mut rt0)
+    let plain = h0.expect_rect(bar_id().child("bar_overflow"))
+    assert plain.y == 0.0
+    assert h0.expect_rect(bar_id()).h == 48.0 + 8.0
+    let inset = ui.Insets { left: 0.0, top: 24.0, right: 0.0, bottom: 0.0 }
+    let (rt1, h1) = boot(inset)
+    let _ = h1.step(mut rt1)
+    let pushed = h1.expect_rect(bar_id().child("bar_overflow"))
+    assert pushed.y == 24.0
+    assert h1.expect_rect(bar_id()).h == 24.0 + 48.0 + 8.0
+}
