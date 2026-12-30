@@ -1,0 +1,309 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Tests for oxide.dialog: pure token-resolution and safeguard-matching invariants
+/// first, then oxide.test harness tests over a tiny app with a background button
+/// and all three dialog forms, whose open state and field states live in the app,
+/// as real callers keep them. The wording is section 36's, split into title and
+/// body as a caller would.
+namespace oxide.dialog
+
+const AGENT_BODY: str = "Its session history, workspace, memory, skills, and browser profile are deleted now and cannot be recovered. There is no undo. Copies in backups are gone within 7 days as the backups rotate."
+const ACCOUNT_BODY: str = "Every agent you own is deleted with it: their session histories, workspaces, memories, skills, and browser profiles are deleted now and cannot be recovered. There is no undo. Copies in backups are gone within 7 days as the backups rotate."
+
+// ---- Pure resolution and matching tests (no rendering) ----
+
+test "dialog chrome resolves from the theme tokens" {
+    let t = oxide.theme.Theme.dark()
+    let p = resolve(t)
+    assert p.scrim == t.scrim
+    assert p.panel_bg == t.surface_raised
+    assert p.panel_border == t.border
+    assert p.radius == t.radius_lg
+    assert p.pad == t.space_lg && p.gap == t.space_md
+    assert p.title_font.size_pt == t.title.size_pt
+    assert p.body_font.size_pt == t.body.size_pt
+    assert p.title_fg == t.text && p.body_fg == t.text
+}
+
+test "safeguard matching is exact, case included, with no trimming" {
+    assert matches("Harness Engineer", "Harness Engineer")
+    assert !matches("Harness", "Harness Engineer")
+    assert !matches("harness Engineer", "Harness Engineer")
+    assert !matches("Harness Engineer ", "Harness Engineer")
+    assert !matches("", "Harness Engineer")
+    assert !matches("Harness Engineer", "")
+}
+
+// ---- Harness tests (oxide.test) ----
+
+@derive(Copy, Eq, Show)
+enum Form {
+    Closed
+    Confirm
+    Safeguard
+    Account
+}
+
+enum TestMsg {
+    Bg
+    OpenConfirm
+    OpenSafeguard
+    OpenAccount
+    Cancelled
+    Confirmed
+    FocusCancel
+    Name(ui.FieldChange)
+    Password(ui.FieldChange)
+    AccountName(ui.FieldChange)
+}
+
+struct TestApp {
+    form: Form = .Closed
+    bg_taps: u64 = 0u64
+    cancels: u64 = 0u64
+    confirms: u64 = 0u64
+    name: ui.TextField = ui.TextField {}
+    password: ui.TextField = ui.TextField {}
+    account_name: ui.TextField = ui.TextField {}
+}
+
+fn dlg_root() -> ui.Id { app_root().child("dlg") }
+
+fn app_root() -> ui.Id { ui.Id.root().child("dlg_app") }
+
+fn bg_id() -> ui.Id { app_root().child("content").child("bg_btn") }
+
+fn cancel_id() -> ui.Id { panel().child("dlg_actions").child("dlg_cancel") }
+
+fn action_id() -> ui.Id { panel().child("dlg_actions").child("dlg_action") }
+
+fn draw_dialog(s: TestApp, mut v: ui.View<TestMsg>, t: oxide.theme.Theme) {
+    match s.form {
+        .Closed => {}
+        .Confirm => {
+            confirm(mut v, t, "dlg", Spec { title: "Delete Harness Engineer?", body: AGENT_BODY, action_label: "Delete" }, .Destructive, TestMsg.Cancelled, TestMsg.Confirmed)
+        }
+        .Safeguard => {
+            let entry = Entry { label: "Type the agent's name", variant: .Text, expected: "Harness Engineer", state: s.name.clone() }
+            safeguard(mut v, t, "dlg", Spec { title: "Delete Harness Engineer?", body: AGENT_BODY, action_label: "Delete" }, entry, TestMsg.Cancelled, TestMsg.Confirmed, |move c| TestMsg.Name(move c))
+        }
+        .Account => {
+            let password = Entry { label: "Password", variant: .Password, expected: "hunter2", state: s.password.clone() }
+            let name = Entry { label: "Type your account name", variant: .Text, expected: "riley", state: s.account_name.clone() }
+            safeguard_account(mut v, t, "dlg", Spec { title: "Delete your account?", body: ACCOUNT_BODY, action_label: "Delete" }, move password, move name, TestMsg.Cancelled, TestMsg.Confirmed, |move c| TestMsg.Password(move c), |move c| TestMsg.AccountName(move c))
+        }
+    }
+}
+
+impl oxide.app.App<TestMsg> for TestApp {
+    fn draw(s: TestApp, mut v: ui.View<TestMsg>) {
+        let t = oxide.theme.Theme.dark()
+        let root_st = v.style(ui.Style { bg: .Some(t.surface) })
+        v.stack("dlg_app", ui.Box { style: root_st, w: .Fill, h: .Fill }) { mut v =>
+            v.col("content", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start }) { mut v =>
+                oxide.button.button(mut v, t, "bg_btn", "Background", .None, .Primary, true, TestMsg.Bg)
+            }
+            draw_dialog(s, mut v, t)
+        }
+    }
+
+    fn on_event(mut s: TestApp, ev: oxide.app.Event, mut host: oxide.app.Host) {
+        let _ = s
+        let _ = ev
+        let _ = host
+    }
+
+    fn update(mut s: TestApp, msg: TestMsg, mut cmds: oxide.app.Cmds<TestMsg>) {
+        match msg {
+            .Bg => { s.bg_taps += 1u64 }
+            .OpenConfirm => {
+                s.form = .Confirm
+                cmds.focus(focus_target(dlg_root(), "dlg", .None))
+            }
+            .OpenSafeguard => {
+                s.form = .Safeguard
+                cmds.focus(focus_target(dlg_root(), "dlg", .Some("dlg_field")))
+            }
+            .OpenAccount => {
+                s.form = .Account
+                cmds.focus(focus_target(dlg_root(), "dlg", .Some("dlg_password")))
+            }
+            .FocusCancel => {
+                cmds.focus(focus_target(dlg_root(), "dlg", .None))
+            }
+            .Cancelled => {
+                s.cancels += 1u64
+                s.form = .Closed
+                cmds.focus(bg_id())
+            }
+            .Confirmed => {
+                s.confirms += 1u64
+                s.form = .Closed
+                cmds.focus(bg_id())
+            }
+            .Name(change) => { let _ = s.name.apply_change(change) }
+            .Password(change) => { let _ = s.password.apply_change(change) }
+            .AccountName(change) => { let _ = s.account_name.apply_change(change) }
+        }
+    }
+}
+
+fn boot(height: f32) -> (oxide.app.Runtime<TestApp, TestMsg>, oxide.test.Harness<TestMsg>) {
+    let rt: oxide.app.Runtime<TestApp, TestMsg> = oxide.app.Runtime.new(TestApp {}, 360.0, height)
+    let harness = oxide.test.Harness.new<TestMsg>(512u64, 360.0, height)
+    (move rt, move harness)
+}
+
+fn panel() -> ui.Id { dlg_root().child("dlg_panel") }
+
+fn press(mut h: oxide.test.Harness<TestMsg>, mut rt: oxide.app.Runtime<TestApp, TestMsg>, id: ui.Id) {
+    let r = h.expect_rect(id)
+    let cx = r.x + r.w / 2.0
+    let cy = r.y + r.h / 2.0
+    let _ = h.down(mut rt, cx, cy)
+    let _ = h.up(mut rt, cx, cy)
+}
+
+fn press_at(mut h: oxide.test.Harness<TestMsg>, mut rt: oxide.app.Runtime<TestApp, TestMsg>, x: f32, y: f32) {
+    let _ = h.down(mut rt, x, y)
+    let _ = h.up(mut rt, x, y)
+}
+
+test "confirm renders title, body, Cancel, and action over a full-viewport scrim" {
+    let (rt, h) = boot(480.0)
+    let _ = h.dispatch(mut rt, TestMsg.OpenConfirm)
+    let scrim = h.expect_rect(dlg_root())
+    assert scrim.w == 360.0 && scrim.h == 480.0
+    assert h.has(panel())
+    assert h.has(panel().child("dlg_title"))
+    assert h.has(panel().child("dlg_body"))
+    // The long delete wording wraps: the body is taller than one body line.
+    let body = h.expect_rect(panel().child("dlg_body"))
+    assert body.h > 30.0
+    let cancel = h.expect_rect(cancel_id())
+    let action = h.expect_rect(action_id())
+    assert cancel.h == 48.0 && action.h == 48.0
+    // Focus order is draw order: Cancel sits before the action.
+    assert cancel.x < action.x
+}
+
+test "pressing Cancel delivers the cancel message and closes the dialog" {
+    let (rt, h) = boot(480.0)
+    let _ = h.dispatch(mut rt, TestMsg.OpenConfirm)
+    press(mut h, mut rt, cancel_id())
+    assert rt.state.cancels == 1u64 && rt.state.confirms == 0u64
+    assert !h.has(panel())
+}
+
+test "pressing the action delivers the confirm message and closes the dialog" {
+    let (rt, h) = boot(480.0)
+    let _ = h.dispatch(mut rt, TestMsg.OpenConfirm)
+    press(mut h, mut rt, action_id())
+    assert rt.state.confirms == 1u64 && rt.state.cancels == 0u64
+    assert !h.has(panel())
+}
+
+test "Escape delivers the cancel message" {
+    let (rt, h) = boot(480.0)
+    let _ = h.dispatch(mut rt, TestMsg.OpenConfirm)
+    let _ = h.key(mut rt, ui.KeyIn.Escape, ui.Mods {})
+    assert rt.state.cancels == 1u64
+    assert !h.has(panel())
+}
+
+test "Tab reaches Cancel first, then the action, and Enter activates it" {
+    let (rt, h) = boot(480.0)
+    let _ = h.dispatch(mut rt, TestMsg.OpenConfirm)
+    let _ = h.step(mut rt)
+    // Focus order inside the panel is draw order and the background button is
+    // not reachable while the dialog is open: the first Tab lands on Cancel
+    // (Enter there cancels, proven in the next test), the second on the
+    // action.
+    let _ = h.key(mut rt, ui.KeyIn.Tab, ui.Mods {})
+    let _ = h.key(mut rt, ui.KeyIn.Tab, ui.Mods {})
+    let _ = h.key(mut rt, ui.KeyIn.Enter, ui.Mods {})
+    assert rt.state.confirms == 1u64
+    assert rt.state.bg_taps == 0u64
+}
+
+test "the first Tab lands on Cancel and Enter cancels" {
+    let (rt, h) = boot(480.0)
+    let _ = h.dispatch(mut rt, TestMsg.OpenConfirm)
+    let _ = h.step(mut rt)
+    let _ = h.key(mut rt, ui.KeyIn.Tab, ui.Mods {})
+    let _ = h.key(mut rt, ui.KeyIn.Enter, ui.Mods {})
+    assert rt.state.cancels == 1u64
+}
+
+test "a focus command issued once the dialog is mounted lands on Cancel" {
+    let (rt, h) = boot(480.0)
+    let _ = h.dispatch(mut rt, TestMsg.OpenConfirm)
+    let _ = h.step(mut rt)
+    let _ = h.dispatch(mut rt, TestMsg.FocusCancel)
+    let _ = h.step(mut rt)
+    let _ = h.key(mut rt, ui.KeyIn.Enter, ui.Mods {})
+    assert rt.state.cancels == 1u64
+}
+
+test "the scrim blocks presses to the app beneath the dialog" {
+    let (rt, h) = boot(480.0)
+    let _ = h.step(mut rt)
+    press(mut h, mut rt, bg_id())
+    assert rt.state.bg_taps == 1u64
+    let bg = h.expect_rect(bg_id())
+    let _ = h.dispatch(mut rt, TestMsg.OpenConfirm)
+    press_at(mut h, mut rt, bg.x + bg.w / 2.0, bg.y + bg.h / 2.0)
+    assert rt.state.bg_taps == 1u64
+}
+
+test "opening a safeguard puts keyboard focus in its entry" {
+    let (rt, h) = boot(640.0)
+    let _ = h.dispatch(mut rt, TestMsg.OpenSafeguard)
+    // No tap: the caller's focus command (focus_target on open) is what
+    // routes this typing into the entry.
+    let _ = h.text_input(mut rt, "abc")
+    assert rt.state.name.value == "abc"
+}
+
+test "safeguard keeps the action disabled until the entry matches exactly" {
+    let (rt, h) = boot(640.0)
+    let _ = h.dispatch(mut rt, TestMsg.OpenSafeguard)
+    let action = action_id()
+    let entry_input = panel().child("dlg_field").child("dlg_field_input")
+    // The action starts disabled: a press delivers nothing.
+    press(mut h, mut rt, action)
+    assert rt.state.confirms == 0u64
+    press(mut h, mut rt, entry_input)
+    let _ = h.text_input(mut rt, "Wrong Name")
+    assert rt.state.name.value == "Wrong Name"
+    // A wrong entry keeps it disabled.
+    press(mut h, mut rt, action)
+    assert rt.state.confirms == 0u64
+    press(mut h, mut rt, entry_input)
+    for _ in 0..10 {
+        let _ = h.key(mut rt, ui.KeyIn.Backspace, ui.Mods {})
+    }
+    assert rt.state.name.value == ""
+    let _ = h.text_input(mut rt, "Harness Engineer")
+    press(mut h, mut rt, action)
+    assert rt.state.confirms == 1u64
+    assert !h.has(panel())
+}
+
+test "account safeguard needs both entries before the action enables" {
+    let (rt, h) = boot(720.0)
+    let _ = h.dispatch(mut rt, TestMsg.OpenAccount)
+    let action = action_id()
+    // Focus landed in the password entry on open.
+    let _ = h.text_input(mut rt, "hunter2")
+    assert rt.state.password.value == "hunter2"
+    press(mut h, mut rt, action)
+    assert rt.state.confirms == 0u64
+    let name_input = panel().child("dlg_name").child("dlg_name_input")
+    press(mut h, mut rt, name_input)
+    let _ = h.text_input(mut rt, "riley")
+    assert rt.state.account_name.value == "riley"
+    press(mut h, mut rt, action)
+    assert rt.state.confirms == 1u64
+    assert !h.has(panel())
+}
