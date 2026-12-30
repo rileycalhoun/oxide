@@ -1,0 +1,235 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Oxide kit Form field (oxide.field): labelled single-line text entry for sign-in,
+/// sign-up, and invite codes. A real text label sits above the entry, and an inline
+/// error line appears under it only while the caller supplies an error: the server's
+/// plain message, which names the field. All sizes and colours come from
+/// `oxide.theme` tokens: the entry is the theme's `min_target` high (the 48dp
+/// accessibility floor), its text is the body step, label and error are the secondary
+/// step, and the error line is the error colour. The component declares no animation
+/// of its own, so reduced-motion hosts lose nothing, and the field value is never
+/// logged anywhere in this package.
+///
+/// State split, following Blood's `ui` field primitives: the caller owns the whole
+/// `ui.TextField` (value, caret, selection, IME composition, undo history) in its
+/// app state and hands it to `field` at draw time. Editing arrives as
+/// `ui.FieldChange` messages through the caller's `send` closure; the caller applies
+/// each one with `ui.TextField.apply_change`. The component itself is stateless.
+///
+/// Password is a display variant, never a stored one: `field` draws a masked copy
+/// of the caller's state (see `masked_state`) and translates each emitted change
+/// from masked-text coordinates back to real-text coordinates inside the `send`
+/// wrapper, so callers apply password changes exactly like text changes and their
+/// stored value is always the real text.
+namespace oxide.field
+
+/// The two settled field kinds. There is no other variant axis.
+@derive(Copy, Eq, Show)
+pub enum Variant {
+    Text
+    Password
+}
+
+/// The character a password field shows in place of each real character.
+pub const MASK: str = "•"
+
+/// Paint, geometry, and type for one field, resolved from theme tokens. Kept as
+/// plain data so tests can assert the token mapping without rendering a frame.
+/// `focus_border` is not painted by the component: it rides on `ui.Style`'s
+/// pressed-border slot, which the engine paints while the field is
+/// keyboard-focused.
+pub struct Paint {
+    pub label_fg: ui.Color
+    pub label_font: ui.Font
+    pub label_h: f32
+    pub input_fg: ui.Color
+    pub input_font: ui.Font
+    pub bg: ui.Color
+    pub border: ui.Color
+    pub focus_border: ui.Color
+    pub radius: f32
+    pub height: f32
+    pub error_fg: ui.Color
+    pub error_font: ui.Font
+    pub error_h: f32
+    pub has_error: bool
+}
+
+/// Resolve a field's paint from `t`'s tokens. An error that is present and
+/// non-empty turns the border (resting and focused alike, so the error survives
+/// focus while the user fixes it) and reserves the error line; an absent or empty
+/// error leaves the resting border and no error line.
+pub fn resolve(t: oxide.theme.Theme, error: Option<str>) -> Paint {
+    let has_error = match error {
+        .Some(e) => !e.is_empty()
+        .None => false
+    }
+    let border = if has_error { t.error } else { t.border }
+    let focus_border = if has_error { t.error } else { t.accent }
+    Paint {
+        label_fg: t.text,
+        label_font: t.font(t.secondary),
+        label_h: t.secondary.size_pt * t.secondary.line_height,
+        input_fg: t.text,
+        input_font: t.font(t.body),
+        bg: t.surface_raised,
+        border,
+        focus_border,
+        radius: t.radius_sm,
+        height: t.min_target,
+        error_fg: t.error,
+        error_font: t.font(t.secondary),
+        error_h: t.secondary.size_pt * t.secondary.line_height,
+        has_error,
+    }
+}
+
+/// The display form of a password value: one mask character per character of the
+/// real value, so the mask count always equals the character count and nothing of
+/// the real text survives.
+pub fn obscure(value: str) -> str {
+    let out: str = ""
+    for c in value.chars() {
+        let _ = c
+        out.push(MASK)
+    }
+    out
+}
+
+/// Number of characters in `text` that start before `byte_offset`, clamped to the
+/// text. Selections are byte offsets; password translation goes through character
+/// indices because mask characters and real characters differ in byte width.
+fn char_index(text: str, byte_offset: u64) -> u64 {
+    let n: u64 = 0
+    let at: u64 = 0
+    while at < text.len() && at < byte_offset {
+        let c = std.text.decode_char(text, at)
+        at += c.len
+        n += 1
+    }
+    n
+}
+
+/// Byte offset of the `index`-th character of `text`, clamped to the text length.
+fn byte_offset(text: str, index: u64) -> u64 {
+    let at: u64 = 0
+    let n: u64 = 0
+    while n < index && at < text.len() {
+        let c = std.text.decode_char(text, at)
+        at += c.len
+        n += 1
+    }
+    at
+}
+
+/// Re-express a selection made in `from`'s byte coordinates in `to`'s, by way of
+/// character indices. Valid because the masked text has the same character count
+/// as the real text.
+fn map_selection(sel: ui.FieldSelection, from: str, to: str) -> ui.FieldSelection {
+    ui.FieldSelection {
+        anchor: byte_offset(to, char_index(from, sel.anchor)),
+        caret: byte_offset(to, char_index(from, sel.caret)),
+    }
+}
+
+/// The state a password field actually draws: a copy of the caller's state with
+/// the value (and any IME marked line) masked and every selection re-expressed in
+/// masked-text coordinates. The caller's state is untouched.
+pub fn masked_state(state: ui.TextField) -> ui.TextField {
+    let masked = obscure(state.value)
+    let sel = map_selection(state.selection, state.value, masked)
+    let marked = obscure(state.marked_line)
+    let msel = map_selection(state.marked, state.marked_line, marked)
+    let csel = map_selection(state.clause, state.marked_line, marked)
+    ui.TextField {
+        value: masked,
+        selection: sel,
+        marked_line: marked,
+        marked: msel,
+        clause: csel,
+        ..state.clone()
+    }
+}
+
+/// Translate a change the engine emitted against the masked display text back
+/// into the real text's coordinates, so the caller can apply it to its stored
+/// state with `ui.TextField.apply_change`. Only the selection moves; the
+/// operation, inserted text, timing, and revision basis pass through unchanged.
+fn translate_change(real: str, masked: str, move change: ui.FieldChange) -> ui.FieldChange {
+    ui.FieldChange {
+        operation: change.operation,
+        selection: map_selection(change.selection, masked, real),
+        text: change.text.clone(),
+        time_ns: change.time_ns,
+        basis: change.basis,
+    }
+}
+
+/// Draw one form field: label above, entry, and (only while `error` is present and
+/// non-empty) the error line under it. `key` names the field element; the label
+/// element is `"<key>_label"`, the entry `"<key>_input"`, and the error line
+/// `"<key>_error"`. `state` is the caller's `ui.TextField`, borrowed for this
+/// draw; changes come back through `send` and the caller applies them (for both
+/// variants alike) with `ui.TextField.apply_change`. The same `label` is handed
+/// to the engine as the entry's accessible label and placeholder.
+pub fn field<Msg>(
+    mut v: ui.View<Msg>,
+    t: oxide.theme.Theme,
+    key: str,
+    label: str,
+    state: ui.TextField,
+    variant: Variant,
+    error: Option<str>,
+    send: |move ui.FieldChange| -> Msg,
+) {
+    let p = resolve(t, error)
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: t.space_xs }) { mut v =>
+        let label_st = v.style(ui.Style {
+            color: .Some(p.label_fg),
+            font: p.label_font,
+            clip_children: true,
+        })
+        let lk = std.text.concat(key, "_label")
+        v.text_box(lk, label, .Fill, .Fixed { pt: p.label_h }, label_st)
+        let input_key = std.text.concat(key, "_input")
+        let fid = v.scope_id().child(input_key)
+        let field_st = v.style(ui.Style {
+            bg: .Some(p.bg),
+            border: .Some(p.border),
+            pressed_border: .Some(p.focus_border),
+            border_w: 1.0,
+            radius: p.radius,
+            pad: ui.Insets.xy(t.space_md, t.space_sm),
+            color: .Some(p.input_fg),
+            font: p.input_font,
+            focus_for: fid,
+            clip_children: true,
+        })
+        let spec = ui.FieldSpec {
+            w: .Fill,
+            h: .Fixed { pt: p.height },
+            font: .Some(p.input_font),
+            style: field_st,
+        }
+        match variant {
+            .Text => v.text_field(input_key, label, state, spec, send),
+            .Password => {
+                let display = masked_state(state)
+                let real = state.value.clone()
+                let masked = display.value.clone()
+                v.text_field(input_key, label, display, spec, |move c| send(translate_change(real, masked, move c)))
+            }
+        }
+        if p.has_error {
+            if error is .Some(e) {
+                let error_st = v.style(ui.Style {
+                    color: .Some(p.error_fg),
+                    font: p.error_font,
+                    clip_children: true,
+                })
+                let ek = std.text.concat(key, "_error")
+                v.text_box(ek, e, .Fill, .Fixed { pt: p.error_h }, error_st)
+            }
+        }
+    }
+}
