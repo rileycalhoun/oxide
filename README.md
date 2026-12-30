@@ -42,6 +42,7 @@ packaging tooling.
 | oxide.field | pkg/oxide.field | Kit Form field component: labelled single-line text entry with an inline error line, password variant with masked display, caller-owned `ui.TextField` state and change messages, all geometry and colour from oxide.theme tokens |
 | oxide.dialog | pkg/oxide.dialog | Kit Dialog component: modal confirm and destructive confirm with Cancel always present, plus safeguard forms whose action stays disabled until a typed entry matches exactly (agent name; password re-entry plus account name), all geometry and colour from oxide.theme tokens |
 | oxide.appbar | pkg/oxide.appbar | Kit App bar component: title in the title step, one primary action slot as an oxide.button (never a pill), and one overflow menu whose items are caller-supplied label/message pairs, with caller-supplied host insets respected, all geometry and colour from oxide.theme tokens |
+| oxide.badge | pkg/oxide.badge | Kit Badge and count component: a small count chip carrying the number as real text (the agent row's unsent count) and a filled unread dot, non-interactive and never the only carrier of meaning, all paint from oxide.theme tokens |
 | terminal | apps/terminal | Modern terminal app built on ui.terminal.PaneState, tabs, recursive split panes, palette, settings, configurable keybindings, shell integration, selection/copy/paste, search, IME |
 | terminal.android | hosts/android | Android NativeActivity entry, vendored Blood Android C host, Kotlin Activity/View host, narrow JNI bridge |
 | oxide.tool | tools/oxide | Blood-written CLI: test, build-android, build-mac, run-linux |
@@ -146,7 +147,7 @@ hosts are intentionally out of scope for slice 1.
 | 0 — Foundations | Workspace/package layout, pinned Blood revision, docs, facade, headless test skeleton | Done for terminal slice 1 |
 | 1 — Terminal slice | oxide.app runtime, oxide.test harness, terminal app on Blood terminal stack, Kotlin Android host, Blood packaging CLI | Implemented; Android runtime smoke-tested on x86_64 emulator; physical-device/arm64 and macOS verification remain |
 | 2 — Broader hosts | iOS, Windows, Linux, Web/WASM hosts; Android device/emulator CI; macOS signed release | Planned |
-| 3 — Services & kit | oxide.kit/theme/nav/platform contracts, component breadth | In progress: oxide.theme, oxide.button, oxide.field, oxide.dialog, and oxide.appbar landed, plus the oxide.app announce host effect; remaining components and oxide.nav follow |
+| 3 — Services & kit | oxide.kit/theme/nav/platform contracts, component breadth | In progress: oxide.theme, oxide.button, oxide.field, oxide.dialog, oxide.appbar, and oxide.badge landed, plus the oxide.app announce host effect; remaining components and oxide.nav follow |
 | 4 — Dev tools | oxide new/dev/snap CLI, editor integration, packaging automation | Planned |
 | 5 — Public release | Stable contracts, release process, license/NOTICE review | Planned |
 

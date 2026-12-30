@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Tests for oxide.badge: pure token-resolution invariants first, then oxide.test
+/// harness tests over a tiny app that draws the count chip and the dot beside words
+/// (the way the agent row will) and over a button the badge must never intercept.
+namespace oxide.badge
+
+// ---- Pure resolution tests (no rendering) ----
+
+test "count paint comes from the accent roles and the caption step, in both appearances" {
+    for t in [oxide.theme.Theme.dark(), oxide.theme.Theme.light()] {
+        let p = resolve_count(t)
+        assert p.bg == t.accent && p.fg == t.on_accent
+        assert p.radius == t.radius_sm
+        assert p.font.size_pt == t.caption.size_pt
+        assert p.text_h == t.caption.size_pt * t.caption.line_height
+        assert p.height == p.text_h + 2.0 * t.space_xs
+        // A badge is a signal, not a target: it stays well under the 48dp floor
+        // that interactive elements must meet.
+        assert p.height < t.min_target
+    }
+}
+
+test "dot paint is the accent fill at one spacing step across, a full circle" {
+    for t in [oxide.theme.Theme.dark(), oxide.theme.Theme.light()] {
+        let p = resolve_dot(t)
+        assert p.fill == t.accent
+        assert p.size == t.space_md
+        assert p.radius == p.size / 2.0
+    }
+}
+
+test "count text renders the number exactly as given, with no cap" {
+    assert count_text(0u64) == "0"
+    assert count_text(1u64) == "1"
+    assert count_text(9u64) == "9"
+    assert count_text(42u64) == "42"
+    assert count_text(1000u64) == "1000"
+}
+
+// ---- Harness tests (oxide.test) ----
+
+@derive(Copy, Eq, Show)
+enum TestMsg {
+    Tap
+}
+
+@derive(Copy, Eq, Show)
+struct TestApp {
+    taps: u64 = 0u64
+}
+
+impl oxide.app.App<TestMsg> for TestApp {
+    fn draw(s: TestApp, mut v: ui.View<TestMsg>) {
+        let t = oxide.theme.Theme.dark()
+        let root_st = v.style(ui.Style { bg: .Some(t.surface) })
+        v.col("badge_app", ui.Box { style: root_st, w: .Fill, h: .Fill, align: .Start, justify: .Start, gap: 8.0 }) { mut v =>
+            // The agent-row shape: one clickable row holding a status word, the
+            // unsent count chip, and the unread dot. The row is the only target;
+            // presses that land on the badge must still reach the row.
+            v.row("agent_row", ui.Box { w: .Fill, h: .Fixed { pt: 48.0 }, align: .Center, justify: .Start, gap: 8.0 }) { mut v =>
+                let word_st = v.style(ui.Style { color: .Some(t.text), font: t.font(t.body) })
+                v.text_box("status_word", "Idle", .Hug, .Fixed { pt: t.body.size_pt * t.body.line_height }, word_st)
+                count(mut v, t, "unsent", 3u64)
+                dot(mut v, t, "unread")
+            }
+            v.on_click(TestMsg.Tap)
+            // A loose dot outside any target: pressing it must deliver nothing.
+            dot(mut v, t, "loose_dot")
+        }
+    }
+
+    fn on_event(mut s: TestApp, ev: oxide.app.Event, mut host: oxide.app.Host) {
+        let _ = s
+        let _ = ev
+        let _ = host
+    }
+
+    fn update(mut s: TestApp, msg: TestMsg, mut cmds: oxide.app.Cmds<TestMsg>) {
+        let _ = cmds
+        match msg {
+            .Tap => s.taps += 1u64
+        }
+    }
+}
+
+fn boot() -> (oxide.app.Runtime<TestApp, TestMsg>, oxide.test.Harness<TestMsg>) {
+    let rt: oxide.app.Runtime<TestApp, TestMsg> = oxide.app.Runtime.new(TestApp {}, 360.0, 480.0)
+    let harness = oxide.test.Harness.new<TestMsg>(512u64, 360.0, 480.0)
+    (move rt, move harness)
+}
+
+fn app_root() -> ui.Id { ui.Id.root().child("badge_app") }
+
+fn press(mut h: oxide.test.Harness<TestMsg>, mut rt: oxide.app.Runtime<TestApp, TestMsg>, id: ui.Id) {
+    let r = h.expect_rect(id)
+    let cx = r.x + r.w / 2.0
+    let cy = r.y + r.h / 2.0
+    let _ = h.down(mut rt, cx, cy)
+    let _ = h.up(mut rt, cx, cy)
+}
+
+test "harness renders the count as a findable text element and the dot at the resolved size" {
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    let t = oxide.theme.Theme.dark()
+    let root = app_root()
+    let chip = root.child("agent_row").child("unsent")
+    assert h.has(chip)
+    assert h.has(chip.child("unsent_count"))
+    let chip_r = h.expect_rect(chip)
+    assert chip_r.h == resolve_count(t).height
+    let dot_r = h.expect_rect(root.child("agent_row").child("unread"))
+    let dp = resolve_dot(t)
+    assert dot_r.w == dp.size && dot_r.h == dp.size
+    // The words the badge travels with are the caller's own elements beside it.
+    assert h.has(root.child("agent_row").child("status_word"))
+}
+
+test "presses landing on the badge still reach the row target beneath it" {
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    // The badge attaches no handler and blocks nothing, so a press on the chip
+    // or the dot inside the clickable row is the row's press, not the badge's.
+    press(mut h, mut rt, app_root().child("agent_row").child("unsent"))
+    assert rt.state.taps == 1u64
+    press(mut h, mut rt, app_root().child("agent_row").child("unread"))
+    assert rt.state.taps == 2u64
+}
+
+test "a press on a loose badge outside any target delivers nothing" {
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    press(mut h, mut rt, app_root().child("loose_dot"))
+    assert rt.state.taps == 0u64
+}
