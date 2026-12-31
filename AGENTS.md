@@ -1,8 +1,8 @@
 # AGENTS.md — Oxide
 
 Oxide is a cross-platform application framework for Blood, built on Blood's
-existing `pkg/ui` engine. This repository is private pre-alpha and is planned to
-become open source under Apache-2.0. Agents working here should leave the repo
+existing `pkg/ui` engine. This repository is public pre-alpha, open source under
+Apache-2.0. Agents working here should leave the repo
 in a state another engineer can pick up without archaeology.
 
 ## Orientation
@@ -130,11 +130,10 @@ When Oxide needs production-grade cryptography or TLS:
 - Keep the Pages landing page (`docs/index.md`) current, and maintain the
   architecture, roadmap, and security pages linked from it. Add pages for new
   user-facing subsystems as they land.
-- GitHub Pages is configured to deploy from `docs/` through
-  `.github/workflows/pages.yml` on `main` once the repository is public.
-  (Private repositories on the current plan cannot enable Pages; when opening
-  the repo, set **Settings → Pages → Source: GitHub Actions**.) The workflow
-  intentionally skips while the repository is private.
+- GitHub Pages deploys from `docs/` through
+  `.github/workflows/pages.yml` on `main`. The workflow's build job skips
+  itself while the repository is private, so it runs now that the
+  repository is public.
 - Do not let documentation drift: remove stale claims, update diagrams/tables,
   and fix broken links in the same change. Review `docs/` before every release
   or public-status change.
