@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Host-loop presentation tests: the app driven through a
+/// ui.ios.Surface in the Android entry's exact call order (route
+/// the tick, fire the app's Tick event, run the pumps, pump the
+/// runtime, step/overlay/show), with responses applied through the
+/// pump's own seam (`take_due` + `apply_response`) and NO dispatch
+/// anywhere after the submit.
+///
+/// Regression for the 2026-12-31 on-device black screen: after a
+/// successful login the phone showed nothing. Responses land
+/// outside `update`, so no dispatch marks the scene dirty for
+/// them; the entry invalidates the scene on any tick whose pumps
+/// applied something (the pumps' return values carry that fact),
+/// and without that invalidation the frame step finds nothing to
+/// draw and the loaded agent list is never presented. The
+/// oxide.test harness cannot express this: its `settle` dispatches
+/// a Noop after each delivery, an update cycle the device never
+/// performs for a pump-landed response. Dropping the `invalidate`
+/// in `tick_present` below makes the last assertions fail, which
+/// is how the defect was proven.
+namespace terrarium
+
+fn hl_root() -> ui.Id { ui.Id.root().child("terrarium_app") }
+
+/// One Android-entry tick: route it, fire the app's Tick, apply
+/// the one due response the pump would execute (when `body` is
+/// given), run the runtime pump, invalidate the scene when the
+/// pump applied something, then step and show.
+fn tick_present(
+    mut surf: ui.ios.Surface<Msg>,
+    mut rt: oxide.app.Runtime<TerrariumApp, Msg>,
+    t_ns: u64,
+    move body: Option<str>,
+) needs { ui.WindowHost } {
+    ui.ios.route(mut surf.window, mut rt, ui.engine.HostEvent {
+        kind: ui.engine.EV_TICK, mods: 0u32, a: 0i32, b: 0i32, t_ns,
+    })
+    oxide.app.App.on_event(mut rt.state, oxide.app.Event.Tick { now_ns: t_ns }, mut rt.host)
+    let applied = false
+    if body is .Some(text) {
+        let due = rt.state.client.take_due(rt.state.now_ns)
+        assert due.len() == 1u64
+        for req in move due {
+            rt.state.apply_response(move req, Response { status: 200u64, body: text.clone() })
+        }
+        applied = true
+    }
+    oxide.app.pump(mut surf.window, mut rt)
+    if applied { surf.window.invalidate() }
+    let _ = surf.step_hidden(rt, 0u64)
+    surf.show_single_line(0u64, 0.0, 0u64)
+}
+
+test "the agent list presents after login in the Android entry's call order, with no post-submit dispatch" {
+  provide { ui.WindowHost } {
+    let app = TerrariumApp.new()
+    let rt: oxide.app.Runtime<TerrariumApp, Msg> = oxide.app.Runtime.new(move app, 412.0, 824.0)
+    let surf = ui.ios.Surface.new<Msg>(512u64, ui.tokens.Theme.Dark)
+    surf.window.prefer(.Instant)
+    oxide.app.dispatch(mut surf.window, mut rt, Msg.Boot)
+    ui.ios.route(mut surf.window, mut rt, ui.engine.HostEvent {
+        kind: ui.engine.EV_RESIZE, mods: 0u32, a: 6592i32, b: 13184i32, t_ns: 1_000_000u64,
+    })
+    oxide.app.App.on_event(mut rt.state, oxide.app.Event.Resize { width: 412.0, height: 824.0 }, mut rt.host)
+    rt.host.width = 412.0
+    rt.host.height = 824.0
+    tick_present(mut surf, mut rt, 16_000_000u64, .None)
+    // The sign-in scene is the presented one.
+    assert surf.window.rect_of(hl_root().child("signin").child("auth_submit")) is .Some(_)
+    // Fill the form and submit, as the tap's click dispatch does.
+    // This is the last dispatch of the test: everything after it
+    // arrives through the pump, as it does on the phone.
+    rt.state.email = ui.TextField { value: "riley@example.com", selection: ui.doc.Selection { anchor: 0u64, caret: 0u64 } }
+    rt.state.password = ui.TextField { value: "hunter2", selection: ui.doc.Selection { anchor: 0u64, caret: 0u64 } }
+    oxide.app.dispatch(mut surf.window, mut rt, Msg.SubmitAuth)
+    // The tick that lands the login response: the root screen is
+    // replaced and the busy list is what the frame shows.
+    tick_present(mut surf, mut rt, 32_000_000u64, .Some("{\"device_token\":\"tok-1\"}"))
+    assert oxide.nav.Stack.current(rt.state.nav) is .AgentList
+    assert surf.window.rect_of(hl_root().child("home_bar").child("home_bar_action")) is .Some(_)
+    assert surf.window.rect_of(hl_root().child("list_loading")) is .Some(_)
+    // The tick that lands the agent list (a fresh account's page,
+    // in the harness's current shape): the loaded empty state is
+    // presented by that same tick, not by some later dispatch.
+    tick_present(mut surf, mut rt, 48_000_000u64, .Some("{\"agents\":[],\"flags\":{\"cross_account_connections\":false,\"browser_automation\":true,\"host_deploy\":true}}"))
+    assert rt.state.list_loaded
+    assert surf.window.rect_of(hl_root().child("agents_empty").child("agents_empty_action")) is .Some(_)
+    assert surf.window.rect_of(hl_root().child("list_loading")) is .None
+    // And it stays presented on later ticks that apply nothing.
+    tick_present(mut surf, mut rt, 64_000_000u64, .None)
+    assert surf.window.rect_of(hl_root().child("agents_empty").child("agents_empty_action")) is .Some(_)
+  }
+}

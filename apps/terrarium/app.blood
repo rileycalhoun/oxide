@@ -329,12 +329,19 @@ fn fetch_agents(mut s: TerrariumApp) {
 /// folds into the `unavailable` rules. Also refreshes the app's wall
 /// time, which the rows' relative times read.
 ///
+/// Returns true when at least one response was applied. Responses
+/// land outside `update`, so no dispatch marks the scene dirty for
+/// them: a host loop that presents only what the scene asks for
+/// (the Android entry) must invalidate the scene itself when this
+/// returns true, or the applied state is never drawn. The desktop
+/// loop presents continuously and ignores the return.
+///
 /// The transport policy is the M1 local setup, deliberately: plain
 /// HTTP and private addresses are allowed because the harness runs
 /// on localhost or the local network in this milestone. The
 /// production TLS question is out of scope for this stage (see
 /// client.blood's header); the fail-closed defaults return with it.
-pub fn TerrariumApp.pump_client(mut s: TerrariumApp) needs { http.Client, std.sys.Clock, std.sys.Random } {
+pub fn TerrariumApp.pump_client(mut s: TerrariumApp) -> bool needs { http.Client, std.sys.Clock, std.sys.Random } {
     s.now_s = std.time.wall_ns() / 1_000_000_000i64
     // Reseed the idempotency-key stream from the OS random source
     // (falling back to the wall clock) so real runs draw unrelated
@@ -343,10 +350,12 @@ pub fn TerrariumApp.pump_client(mut s: TerrariumApp) needs { http.Client, std.sy
     let seed = std.rand.below(18446744073709551615u64) catch { std.os.Errno { .. } => std.time.wall_ns().to_u64() }
     s.client.reseed(seed ^ s.now_ns)
     let due = s.client.take_due(s.now_ns)
+    let applied = !due.is_empty()
     for req in move due {
         let resp = execute(req)
         s.apply_response(move req, resp)
     }
+    applied
 }
 
 fn execute(req: Request) -> Response needs { http.Client } {

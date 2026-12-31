@@ -63,7 +63,7 @@ pub fn main() -> u8 needs {
                 tabbed: false,
             }
             oxide.app.run(launch, move app, .Some(Msg.Boot),
-                |mut s, mut sh| { let _ = sh; s.pump_client(); s.pump_stream() })
+                |mut s, mut sh| { let _ = sh; let _ = s.pump_client(); let _ = s.pump_stream() })
         }
     }
 }
