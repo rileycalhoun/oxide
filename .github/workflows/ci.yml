@@ -57,6 +57,7 @@ jobs:
           exit $fail
 
       - name: Diagnose blood check (temporary)
+        if: always()
         env:
           BLOOD_CC: ${{ github.workspace }}/tools/ci/blood-cc-clang
         run: |
