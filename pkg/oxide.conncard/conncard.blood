@@ -113,7 +113,6 @@ pub struct Connection {
 /// rendering a frame.
 pub struct Paint {
     pub panel_bg: ui.Color
-    pub panel_border: ui.Color
     pub radius: f32
     pub pad: f32
     pub gap: f32
@@ -133,13 +132,12 @@ pub struct Paint {
 }
 
 /// Resolve the card's paint from `t`'s tokens: a raised-surface panel
-/// at the large radius, the card title step for the name, and the card
+/// at the medium radius, the card title step for the name, and the card
 /// body step for every other line.
 pub fn resolve(t: oxide.theme.Theme) -> Paint {
     Paint {
         panel_bg: t.surface_raised,
-        panel_border: t.border,
-        radius: t.radius_lg,
+        radius: t.radius_md,
         pad: t.space_lg,
         gap: t.space_md,
         name_font: t.font(t.card_title),
@@ -152,13 +150,12 @@ pub fn resolve(t: oxide.theme.Theme) -> Paint {
     }
 }
 
-/// The card's panel style: raised surface, theme border, large
-/// radius, one large spacing step of padding on every side.
+/// The card's panel style: raised surface, medium radius, one large
+/// spacing step of padding on every side. No border: the raised
+/// surface against the page is the whole separation.
 fn panel_style<Msg>(mut v: ui.View<Msg>, p: Paint) -> ui.StyleId {
     v.style(ui.Style {
         bg: .Some(p.panel_bg),
-        border: .Some(p.panel_border),
-        border_w: 1.0,
         radius: p.radius,
         pad: ui.Insets.all(p.pad),
         clip_children: true,

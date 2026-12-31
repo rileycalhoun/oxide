@@ -27,7 +27,6 @@ test "variant fills and inks come from the matching colour roles" {
     assert primary.bg == t.accent && primary.fg == t.on_accent
     let secondary = resolve(t, .Secondary, true)
     assert secondary.bg == t.surface_raised && secondary.fg == t.text
-    assert secondary.border == t.border
     let destructive = resolve(t, .Destructive, true)
     assert destructive.bg == t.error && destructive.fg == t.on_error
 }

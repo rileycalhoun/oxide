@@ -37,11 +37,14 @@ pub struct Theme {
     pub secondary: TypeStep
     pub body: TypeStep
     // Body text rendered inside a card: one point smaller than body text outside
-    // cards, per the settled typography add-on. Same value as `secondary` today;
-    // named separately so card surfaces read the card step, not the secondary step.
+    // cards, per the settled typography add-on. Named separately so card surfaces
+    // read the card step, not the secondary step.
     pub card_body: TypeStep
     pub card_title: TypeStep
     pub title: TypeStep
+    // Screen titles (the app bar's page title): above the dialog/sheet title
+    // step, below the brand display step.
+    pub page_title: TypeStep
     pub display: TypeStep
     // Spacing steps: one harmonious scale, used for padding and gaps alike.
     pub space_xs: f32 = 4.0
@@ -50,14 +53,29 @@ pub struct Theme {
     pub space_lg: f32 = 16.0
     pub space_xl: f32 = 24.0
     pub space_xxl: f32 = 32.0
+    // The screen's side margin: screens pad this on the left and right.
+    pub screen_margin: f32 = 20.0
     // Corner radii.
-    pub radius_sm: f32 = 10.0
-    pub radius_lg: f32 = 14.0
+    pub radius_sm: f32 = 12.0
+    pub radius_md: f32 = 16.0
+    // Icon sizes, for the glyphs components draw beside text.
+    pub icon_sm: f32 = 20.0
+    pub icon_md: f32 = 24.0
+    // Motion durations in milliseconds: overlays fade and rise within these.
+    pub duration_fast: f32 = 150.0
+    pub duration_std: f32 = 200.0
     // Minimum touch target, from the accessibility floor every component inherits.
     pub min_target: f32 = 48.0
     // Colour roles. `accent` and `on_accent` are the product's one colour choice.
+    // `background` is the page itself; `surface` and `surface_raised` are the two
+    // tonal steps above it, and separation comes from those steps, not outlines:
+    // components carry no resting border. `border` survives only where a border
+    // carries meaning (the dialog safeguard fields, error states). `accent` is
+    // reserved for the primary action, the focused field's outline, active and
+    // selected states, and links-as-actions; never a decoration or resting border.
     pub text: ui.Color
     pub muted_text: ui.Color
+    pub background: ui.Color
     pub surface: ui.Color
     pub surface_raised: ui.Color
     pub border: ui.Color
@@ -79,15 +97,17 @@ fn step(size_pt: f32, face: u8, letter_spacing: f32, line_height: f32) -> TypeSt
 fn base(mode: Mode) -> Theme {
     Theme {
         mode,
-        caption: step(14.0, ui.FACE_REGULAR, 0.1, 1.35),
-        secondary: step(17.0, ui.FACE_REGULAR, 0.0, 1.4),
-        body: step(18.0, ui.FACE_REGULAR, 0.0, 1.4),
-        card_body: step(17.0, ui.FACE_REGULAR, 0.0, 1.4),
+        caption: step(13.0, ui.FACE_REGULAR, 0.1, 1.35),
+        secondary: step(14.0, ui.FACE_REGULAR, 0.0, 1.4),
+        body: step(16.0, ui.FACE_REGULAR, 0.0, 1.4),
+        card_body: step(15.0, ui.FACE_REGULAR, 0.0, 1.4),
         card_title: step(19.0, ui.FACE_MEDIUM, -0.2, 1.25),
         title: step(22.0, ui.FACE_MEDIUM, -0.4, 1.2),
+        page_title: step(24.0, ui.FACE_MEDIUM, -0.5, 1.18),
         display: step(28.0, ui.FACE_MEDIUM, -0.6, 1.15),
         text: ui.Color.clear(),
         muted_text: ui.Color.clear(),
+        background: ui.Color.clear(),
         surface: ui.Color.clear(),
         surface_raised: ui.Color.clear(),
         border: ui.Color.clear(),
@@ -105,6 +125,7 @@ pub fn Theme.dark() -> Theme {
     let t = base(.Dark)
     t.text = ui.Color.srgb(242u8, 242u8, 237u8, 1.0)
     t.muted_text = ui.Color.srgb(167u8, 167u8, 160u8, 1.0)
+    t.background = ui.Color.srgb(10u8, 10u8, 13u8, 1.0)
     t.surface = ui.Color.srgb(18u8, 18u8, 22u8, 1.0)
     t.surface_raised = ui.Color.srgb(28u8, 28u8, 33u8, 1.0)
     t.border = ui.Color.srgb(255u8, 255u8, 255u8, 0.14)
@@ -121,6 +142,7 @@ pub fn Theme.light() -> Theme {
     let t = base(.Light)
     t.text = ui.Color.srgb(23u8, 23u8, 28u8, 1.0)
     t.muted_text = ui.Color.srgb(92u8, 92u8, 87u8, 1.0)
+    t.background = ui.Color.srgb(242u8, 242u8, 238u8, 1.0)
     t.surface = ui.Color.srgb(250u8, 250u8, 246u8, 1.0)
     t.surface_raised = ui.Color.srgb(255u8, 255u8, 255u8, 1.0)
     t.border = ui.Color.srgb(0u8, 0u8, 0u8, 0.12)

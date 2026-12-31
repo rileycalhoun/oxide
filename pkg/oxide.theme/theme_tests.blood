@@ -10,12 +10,18 @@ test "type scale is small, ordered, and keeps the settled relations" {
     assert t.secondary.size_pt < t.body.size_pt
     assert t.body.size_pt < t.card_title.size_pt
     assert t.card_title.size_pt < t.title.size_pt
-    assert t.title.size_pt < t.display.size_pt
-    // Secondary text is one step below body; card titles sit below section headings.
-    assert t.secondary.size_pt == t.body.size_pt - 1.0
+    assert t.title.size_pt < t.page_title.size_pt
+    assert t.page_title.size_pt < t.display.size_pt
+    // Card titles sit below section headings.
     assert t.card_title.size_pt < t.title.size_pt
-    // Body is the app body size from the settled checklist.
-    assert t.body.size_pt == 18.0
+    // The overhaul spec's settled values: body 16, secondary 14, caption 13,
+    // page title 24, dialog title 22, display 28.
+    assert t.body.size_pt == 16.0
+    assert t.secondary.size_pt == 14.0
+    assert t.caption.size_pt == 13.0
+    assert t.page_title.size_pt == 24.0
+    assert t.title.size_pt == 22.0
+    assert t.display.size_pt == 28.0
 }
 
 test "card body text is one point below body text outside cards" {
@@ -28,12 +34,13 @@ test "card body text is one point below body text outside cards" {
 
 test "weights are only 400 or 500, and letter spacing tightens as type grows" {
     let t = Theme.light()
-    let steps = [t.caption, t.secondary, t.body, t.card_title, t.title, t.display]
+    let steps = [t.caption, t.secondary, t.body, t.card_title, t.title, t.page_title, t.display]
     for s in steps {
         assert s.face == ui.FACE_REGULAR || s.face == ui.FACE_MEDIUM
     }
     assert t.body.face == ui.FACE_REGULAR
-    assert t.display.letter_spacing < t.title.letter_spacing
+    assert t.display.letter_spacing < t.page_title.letter_spacing
+    assert t.page_title.letter_spacing < t.title.letter_spacing
     assert t.title.letter_spacing < t.body.letter_spacing
     // Large headings get tight line height; body stays open.
     assert t.display.line_height < t.body.line_height
@@ -44,7 +51,14 @@ test "spacing is one harmonious scale and the target floor holds" {
     assert t.space_xs < t.space_sm && t.space_sm < t.space_md && t.space_md < t.space_lg
     assert t.space_lg < t.space_xl && t.space_xl < t.space_xxl
     assert t.min_target == 48.0
-    assert t.radius_sm < t.radius_lg
+    assert t.radius_sm < t.radius_md
+    // The overhaul spec's settled geometry: radii 12 and 16, screen margin 20,
+    // icons 20 and 24, motion 150 and 200 milliseconds.
+    assert t.radius_sm == 12.0 && t.radius_md == 16.0
+    assert t.screen_margin == 20.0
+    assert t.icon_sm == 20.0 && t.icon_md == 24.0
+    assert t.duration_fast == 150.0 && t.duration_std == 200.0
+    assert t.duration_fast < t.duration_std
 }
 
 test "dark and light share the scale and differ only in colour roles" {
@@ -55,6 +69,10 @@ test "dark and light share the scale and differ only in colour roles" {
     // Text reads brighter than muted text on dark, darker than muted on light.
     assert d.text != d.muted_text && l.text != l.muted_text
     assert d.surface != d.surface_raised && l.surface != l.surface_raised
+    // The page background is its own tonal step below the surface in both
+    // appearances, so a surface-filled component separates from the page.
+    assert d.background != d.surface && l.background != l.surface
+    assert d.page_title.size_pt == l.page_title.size_pt
 }
 
 test "a product sets accent and font only; the rest of the set is untouched" {

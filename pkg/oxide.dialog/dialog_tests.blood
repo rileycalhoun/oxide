@@ -17,8 +17,7 @@ test "dialog chrome resolves from the theme tokens" {
     let p = resolve(t)
     assert p.scrim == t.scrim
     assert p.panel_bg == t.surface_raised
-    assert p.panel_border == t.border
-    assert p.radius == t.radius_lg
+    assert p.radius == t.radius_md
     assert p.pad == t.space_lg && p.gap == t.space_md
     assert p.title_font.size_pt == t.title.size_pt
     assert p.body_font.size_pt == t.body.size_pt

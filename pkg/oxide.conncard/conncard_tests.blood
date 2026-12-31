@@ -18,8 +18,8 @@ namespace oxide.conncard
 test "the card resolves from the theme's card tokens in both appearances" {
     for t in [oxide.theme.Theme.dark(), oxide.theme.Theme.light()] {
         let p = resolve(t)
-        assert p.panel_bg == t.surface_raised && p.panel_border == t.border
-        assert p.radius == t.radius_lg && p.pad == t.space_lg && p.gap == t.space_md
+        assert p.panel_bg == t.surface_raised
+        assert p.radius == t.radius_md && p.pad == t.space_lg && p.gap == t.space_md
         assert p.name_font.size_pt == t.card_title.size_pt && p.name_font.face == t.card_title.face
         assert p.handle_font.size_pt == t.card_body.size_pt && p.handle_font.face == t.card_body.face
         assert p.body_font.size_pt == t.card_body.size_pt && p.body_font.face == t.card_body.face

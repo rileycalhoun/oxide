@@ -1053,7 +1053,7 @@ fn draw_hire(s: TerrariumApp, mut v: ui.View<Msg>, t: oxide.theme.Theme) {
             bg: .Some(t.surface_raised),
             border: .Some(t.border),
             border_w: 1.0,
-            radius: t.radius_lg,
+            radius: t.radius_md,
             pad: ui.Insets.all(t.space_lg),
             overlay: true,
             clip_children: true,

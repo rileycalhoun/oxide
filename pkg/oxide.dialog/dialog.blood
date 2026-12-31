@@ -76,7 +76,6 @@ priv const PANEL_MAX_W: f32 = 520.0
 pub struct Paint {
     pub scrim: ui.Color
     pub panel_bg: ui.Color
-    pub panel_border: ui.Color
     pub radius: f32
     pub pad: f32
     pub gap: f32
@@ -88,14 +87,13 @@ pub struct Paint {
 }
 
 /// Resolve the dialog chrome from `t`'s tokens: the theme scrim over the app, a
-/// raised-surface panel at the large radius, the title step for the title, and
+/// raised-surface panel at the medium radius, the title step for the title, and
 /// the body step for the wording.
 pub fn resolve(t: oxide.theme.Theme) -> Paint {
     Paint {
         scrim: t.scrim,
         panel_bg: t.surface_raised,
-        panel_border: t.border,
-        radius: t.radius_lg,
+        radius: t.radius_md,
         pad: t.space_lg,
         gap: t.space_md,
         title_font: t.font(t.title),
@@ -154,13 +152,12 @@ fn scrim_style<Msg>(mut v: ui.View<Msg>, t: oxide.theme.Theme, p: Paint) -> ui.S
     })
 }
 
-/// The panel style shared by the three forms: raised surface, theme border,
-/// large radius, one large spacing step of padding on every side.
+/// The panel style shared by the three forms: raised surface, medium radius,
+/// one large spacing step of padding on every side. No border: the raised
+/// surface over the scrim is the whole separation.
 fn panel_style<Msg>(mut v: ui.View<Msg>, p: Paint) -> ui.StyleId {
     v.style(ui.Style {
         bg: .Some(p.panel_bg),
-        border: .Some(p.panel_border),
-        border_w: 1.0,
         radius: p.radius,
         pad: ui.Insets.all(p.pad),
         overlay: true,
@@ -264,7 +261,7 @@ pub fn safeguard<Msg: std.Clone>(
             v.key(ui.KeyIn.Escape, ui.Mods {}, on_cancel.clone())
             heading(mut v, p, inner_key, spec)
             let field_key = std.text.concat(inner_key, "_field")
-            oxide.field.field(mut v, t, field_key, entry.label, entry.state, entry.variant, .None, send)
+            oxide.field.safeguard_field(mut v, t, field_key, entry.label, entry.state, entry.variant, .None, send)
             actions(mut v, t, inner_key, spec, .Destructive, enabled, on_cancel, on_confirm)
         }
     }
@@ -297,9 +294,9 @@ pub fn safeguard_account<Msg: std.Clone>(
             v.key(ui.KeyIn.Escape, ui.Mods {}, on_cancel.clone())
             heading(mut v, p, inner_key, spec)
             let password_key = std.text.concat(inner_key, "_password")
-            oxide.field.field(mut v, t, password_key, password.label, password.state, password.variant, .None, password_send)
+            oxide.field.safeguard_field(mut v, t, password_key, password.label, password.state, password.variant, .None, password_send)
             let name_key = std.text.concat(inner_key, "_name")
-            oxide.field.field(mut v, t, name_key, name.label, name.state, name.variant, .None, name_send)
+            oxide.field.safeguard_field(mut v, t, name_key, name.label, name.state, name.variant, .None, name_send)
             actions(mut v, t, inner_key, spec, .Destructive, enabled, on_cancel, on_confirm)
         }
     }

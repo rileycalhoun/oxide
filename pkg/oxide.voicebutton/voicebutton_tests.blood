@@ -29,7 +29,7 @@ test "idle and listening resolve to the settled labels on the one Secondary butt
         // Listening differs from idle only in its words.
         for p in [idle, listening] {
             assert p.button.bg == bp.bg && p.button.fg == bp.fg
-            assert p.button.border == bp.border && p.button.radius == bp.radius
+            assert p.button.radius == bp.radius
             assert p.button.height == bp.height && p.button.height == t.min_target
             assert p.button.font.size_pt == bp.font.size_pt && p.button.font.face == bp.font.face
         }

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Riley Calhoun
 /// Oxide kit App bar (oxide.appbar): the top bar every product screen opens with, plus
-/// its overflow menu. The bar is a title in the theme's title step as real text, one
-/// primary action slot, and one overflow button labelled "More". The action slot is an
+/// its overflow menu. The bar is a title in the theme's page-title step as real text, one
+/// primary action slot, and one overflow button labelled "More". The bar has no outline
+/// and no container of its own: it paints the page background and its content sits on
+/// it. The action slot is an
 /// oxide.button, so the action it hosts (section 34's "Hire an agent") is a plain
 /// button at the theme's `radius_sm`, never a pill, at the 48dp floor like every kit
 /// target. The menu is a separate draw, `menu`, in the oxide.dialog pattern: the
@@ -45,7 +47,6 @@ priv const MENU_MIN_W: f32 = 200.0
 /// mapping without rendering a frame.
 pub struct Paint {
     pub bg: ui.Color
-    pub border: ui.Color
     pub title_font: ui.Font
     pub title_fg: ui.Color
     pub title_h: f32
@@ -62,7 +63,6 @@ pub struct Paint {
     // Distance from the viewport top to the menu panel: just below the bar.
     pub menu_top: f32
     pub panel_bg: ui.Color
-    pub panel_border: ui.Color
     pub panel_radius: f32
     pub panel_pad: f32
     pub item_font: ui.Font
@@ -84,23 +84,21 @@ pub fn resolve(t: oxide.theme.Theme, insets: ui.Insets) -> Paint {
     let pad_bottom = t.space_sm
     let bar_h = insets.top + content_h + pad_bottom
     Paint {
-        bg: t.surface,
-        border: t.border,
-        title_font: t.font(t.title),
+        bg: t.background,
+        title_font: t.font(t.page_title),
         title_fg: t.text,
-        title_h: t.title.size_pt * t.title.line_height,
+        title_h: t.page_title.size_pt * t.page_title.line_height,
         content_h,
         bar_h,
         pad_top: insets.top,
         pad_bottom,
-        pad_left: t.space_lg + insets.left,
-        pad_right: t.space_lg + insets.right,
+        pad_left: t.screen_margin + insets.left,
+        pad_right: t.screen_margin + insets.right,
         gap: t.space_sm,
         scrim: t.scrim,
         menu_top: bar_h + t.space_sm,
         panel_bg: t.surface_raised,
-        panel_border: t.border,
-        panel_radius: t.radius_lg,
+        panel_radius: t.radius_md,
         panel_pad: t.space_sm,
         item_font: btn.font,
         item_fg: t.text,
@@ -141,8 +139,6 @@ pub fn bar<Msg>(
     let p = resolve(t, insets)
     let st = v.style(ui.Style {
         bg: .Some(p.bg),
-        border: .Some(p.border),
-        border_w: 1.0,
         pad: ui.Insets { left: p.pad_left, top: p.pad_top, right: p.pad_right, bottom: p.pad_bottom },
         clip_children: true,
     })
@@ -204,8 +200,6 @@ pub fn menu<Msg: std.Clone>(
     v.col(key, ui.Box { style: scrim_st, w: .Fill, h: .Fill, align: .End, justify: .Start }) { mut v =>
         let panel_st = v.style(ui.Style {
             bg: .Some(p.panel_bg),
-            border: .Some(p.panel_border),
-            border_w: 1.0,
             radius: p.panel_radius,
             pad: ui.Insets.all(p.panel_pad),
             overlay: true,
