@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Oxide kit Voice button (oxide.voicebutton): the composer's
+/// microphone control (sections 27 and 35). It is one oxide.button
+/// whose form follows the recognizer's state, which the caller owns:
+///
+/// - Idle: the button reads "Voice input" (section 27 settles the
+///   label). A press delivers the caller's start message.
+/// - Listening: the button's place carries the listening indicator —
+///   the button itself reads "Listening…", section 27's listening
+///   words, the same words the composer field shows until words
+///   arrive. The label is real text that stays visible the whole time
+///   the microphone is live, never colour alone, and it is static: the
+///   component declares no animation of any kind, so there is no
+///   pulse to lose under reduced motion. A press ends listening —
+///   section 27 settles that tapping the microphone again ends it —
+///   and delivers the caller's stop message. (Section 27's Cancel is
+///   a separate composer control the caller draws beside this button;
+///   it is not part of this component.)
+/// - Unavailable: the component draws nothing at all. Section 27
+///   settles that on a device with no recognizer the microphone button
+///   is hidden rather than shown broken, so this state is not a
+///   disabled button: no element, no space, no target.
+///
+/// State split: the caller owns everything stateful — which state is
+/// current, the recognizer itself (an Android host capability; the
+/// caller starts and stops it from its start and stop message
+/// handlers, and no host effect for recognition exists in oxide.app
+/// for this component to use or invent), and the transcript. The
+/// transcript never passes through this component: the caller applies
+/// it to the composer field's state as ordinary text, where it waits
+/// for the user's own send tap — section 27 settles it is never
+/// auto-sent. The component owns presentation only: the settled
+/// labels and the paint.
+///
+/// Paint: the button is oxide.button's Secondary variant in both
+/// drawn states — the quiet variant, since the composer's morphing
+/// Send/Stop button owns the Primary form. Listening changes nothing
+/// but the words: state is told by the label, never by colour alone.
+///
+/// Announcements: the component builds no announcement machinery.
+/// Section 27 settles that listening starting and stopping is
+/// announced, in its own words: "Listening. Speak now." and
+/// "Listening stopped." The caller's pattern is to issue oxide.app's
+/// `Cmds.announce` with `ANNOUNCE_START` when it starts the recognizer
+/// and `ANNOUNCE_STOP` when listening ends — once per transition,
+/// never per redraw.
+///
+/// Element ids: the button is the caller's `key`; its label is
+/// `"<key>_label"` (oxide.button's own child id).
+namespace oxide.voicebutton
+
+/// The idle button's settled label (section 27).
+pub const LABEL: str = "Voice input"
+
+/// The listening indicator's words (section 27): the words the
+/// composer field reads while listening, carried here by the button
+/// itself so the indicator is labelled text at the button's place.
+pub const LISTENING_LABEL: str = "Listening…"
+
+/// The caller's announcement when listening starts (section 27's
+/// settled words), issued through oxide.app's announce command.
+pub const ANNOUNCE_START: str = "Listening. Speak now."
+
+/// The caller's announcement when listening stops (section 27's
+/// settled words), issued through oxide.app's announce command.
+pub const ANNOUNCE_STOP: str = "Listening stopped."
+
+/// The recognizer's state, as the caller reports it. The caller owns
+/// the recognizer; this is presentation state only.
+@derive(Copy, Eq, Show)
+pub enum State {
+    /// A recognizer is available and not running: "Voice input".
+    Idle
+    /// The microphone is live: the labelled "Listening…" indicator,
+    /// and a press stops.
+    Listening
+    /// No recognizer on this device: the component draws nothing.
+    Unavailable
+}
+
+/// Paint and wording for one state, resolved from theme tokens. Kept
+/// as plain data so tests can assert the token mapping and the exact
+/// labels without rendering a frame.
+pub struct Paint {
+    /// The button's label for this state, or `.None` when the state
+    /// draws nothing (Unavailable).
+    pub label: Option<str>
+    /// The underlying oxide.button paint (Secondary, enabled): the
+    /// 48dp floor, radius, and font every kit button shares. Resolved
+    /// in every state; Unavailable simply never draws it.
+    pub button: oxide.button.Paint
+}
+
+/// Resolve a state to its label and button paint, entirely from `t`'s
+/// tokens (through oxide.button's own resolution).
+pub fn resolve(t: oxide.theme.Theme, state: State) -> Paint {
+    let p = Paint {
+        label: .None,
+        button: oxide.button.resolve(t, oxide.button.Variant.Secondary, true),
+    }
+    match state {
+        .Idle => {
+            p.label = .Some(LABEL)
+            p
+        }
+        .Listening => {
+            p.label = .Some(LISTENING_LABEL)
+            p
+        }
+        .Unavailable => p
+    }
+}
+
+/// Draw the voice button for `state` under `key`, or nothing when the
+/// state is Unavailable. An idle press delivers `on_start`; a press
+/// while listening delivers `on_stop`. The caller starts and stops
+/// its recognizer from those messages and announces the transitions
+/// itself (see the header).
+pub fn button<Msg>(
+    mut v: ui.View<Msg>,
+    t: oxide.theme.Theme,
+    key: str,
+    state: State,
+    move on_start: Msg,
+    move on_stop: Msg,
+) {
+    let p = resolve(t, state)
+    match p.label {
+        .Some(label) => {
+            let msg = match state {
+                .Listening => on_stop,
+                _ => on_start,
+            }
+            oxide.button.button(mut v, t, key, label, .None, oxide.button.Variant.Secondary, true, msg)
+        }
+        .None => {}
+    }
+}

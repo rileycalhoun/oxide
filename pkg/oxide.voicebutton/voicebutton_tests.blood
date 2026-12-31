@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Tests for oxide.voicebutton: pure tests first — each state's exact
+/// settled label and button paint in both appearances, and the
+/// announcement constants' settled words — then oxide.test harness
+/// tests over a tiny composer row (the voice button beside a sibling
+/// element): idle renders "Voice input" at the floor and a press
+/// delivers the start message, listening renders its indicator and a
+/// press delivers the stop message, unavailable draws nothing and
+/// takes no space, and state changes replace the drawn form in place
+/// under the same key. The harness cannot read element text, so the
+/// exact words are asserted in the pure tests through `resolve`, and
+/// the harness asserts presence, geometry, and delivery.
+namespace oxide.voicebutton
+
+// ---- Pure tests (no rendering) ----
+
+test "idle and listening resolve to the settled labels on the one Secondary button paint" {
+    for t in [oxide.theme.Theme.dark(), oxide.theme.Theme.light()] {
+        let bp = oxide.button.resolve(t, oxide.button.Variant.Secondary, true)
+        let idle = resolve(t, .Idle)
+        assert idle.label == .Some(LABEL)
+        assert idle.label == .Some("Voice input")
+        let listening = resolve(t, .Listening)
+        assert listening.label == .Some(LISTENING_LABEL)
+        assert listening.label == .Some("Listening…")
+        // Both drawn states are the same oxide.button paint (Secondary,
+        // enabled): the 48 floor, the small radius, the button step.
+        // Listening differs from idle only in its words.
+        for p in [idle, listening] {
+            assert p.button.bg == bp.bg && p.button.fg == bp.fg
+            assert p.button.border == bp.border && p.button.radius == bp.radius
+            assert p.button.height == bp.height && p.button.height == t.min_target
+            assert p.button.font.size_pt == bp.font.size_pt && p.button.font.face == bp.font.face
+        }
+    }
+}
+
+test "unavailable resolves to no label, and the announcement words are section 27's own" {
+    for t in [oxide.theme.Theme.dark(), oxide.theme.Theme.light()] {
+        assert resolve(t, .Unavailable).label is .None
+    }
+    assert ANNOUNCE_START == "Listening. Speak now."
+    assert ANNOUNCE_STOP == "Listening stopped."
+}
+
+// ---- Harness tests (oxide.test) ----
+
+@derive(Copy, Eq, Show)
+enum TestMsg {
+    Start
+    Stop
+    ToListening
+    ToIdle
+    ToUnavailable
+}
+
+/// The tiny composer row: the voice button beside a sibling text
+/// element. The app owns the recognizer state, as the real composer
+/// will, and counts start and stop deliveries.
+@derive(Copy)
+struct VoiceApp {
+    state: State
+    starts: u64 = 0u64
+    stops: u64 = 0u64
+}
+
+impl oxide.app.App<TestMsg> for VoiceApp {
+    fn draw(s: VoiceApp, mut v: ui.View<TestMsg>) {
+        let t = oxide.theme.Theme.dark()
+        let state = s.state
+        let root_st = v.style(ui.Style { bg: .Some(t.surface) })
+        v.col("voice_app", ui.Box { style: root_st, w: .Fill, h: .Fill, align: .Start, justify: .Start }) { mut v =>
+            v.row("row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: t.space_sm }) { mut v =>
+                button(mut v, t, "voice", state, TestMsg.Start, TestMsg.Stop)
+                let st = v.style(ui.Style { color: .Some(t.text), font: t.font(t.body) })
+                v.text_box("after", "after", .Hug, .Hug, st)
+            }
+        }
+    }
+
+    fn on_event(mut s: VoiceApp, ev: oxide.app.Event, mut host: oxide.app.Host) {
+        let _ = s
+        let _ = ev
+        let _ = host
+    }
+
+    fn update(mut s: VoiceApp, msg: TestMsg, mut cmds: oxide.app.Cmds<TestMsg>) {
+        let _ = cmds
+        match msg {
+            .Start => s.starts += 1u64
+            .Stop => s.stops += 1u64
+            .ToListening => s.state = .Listening
+            .ToIdle => s.state = .Idle
+            .ToUnavailable => s.state = .Unavailable
+        }
+    }
+}
+
+fn boot(state: State) -> (oxide.app.Runtime<VoiceApp, TestMsg>, oxide.test.Harness<TestMsg>) {
+    let app = VoiceApp { state }
+    let rt: oxide.app.Runtime<VoiceApp, TestMsg> = oxide.app.Runtime.new(app, 360.0, 480.0)
+    let harness = oxide.test.Harness.new<TestMsg>(512u64, 360.0, 480.0)
+    (move rt, move harness)
+}
+
+fn row_id() -> ui.Id { ui.Id.root().child("voice_app").child("row") }
+
+fn voice_id() -> ui.Id { row_id().child("voice") }
+
+fn press_at(mut h: oxide.test.Harness<TestMsg>, mut rt: oxide.app.Runtime<VoiceApp, TestMsg>, id: ui.Id) {
+    let r = h.expect_rect(id)
+    let _ = h.down(mut rt, r.x + r.w / 2.0, r.y + r.h / 2.0)
+    let _ = h.up(mut rt, r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+test "idle renders the Voice input button at the target floor, and a press delivers start" {
+    let (rt, h) = boot(.Idle)
+    let _ = h.step(mut rt)
+    assert h.has(voice_id())
+    assert h.has(voice_id().child("voice_label"))
+    assert h.expect_rect(voice_id()).h == oxide.theme.Theme.dark().min_target
+    press_at(mut h, mut rt, voice_id())
+    assert rt.state.starts == 1u64
+    assert rt.state.stops == 0u64
+}
+
+test "listening renders its indicator at the same place, and a press delivers stop" {
+    let (rt, h) = boot(.Listening)
+    let _ = h.step(mut rt)
+    assert h.has(voice_id())
+    assert h.has(voice_id().child("voice_label"))
+    assert h.expect_rect(voice_id()).h == oxide.theme.Theme.dark().min_target
+    press_at(mut h, mut rt, voice_id())
+    assert rt.state.stops == 1u64
+    assert rt.state.starts == 0u64
+}
+
+test "unavailable draws nothing and takes no space beside the sibling" {
+    let (rt, h) = boot(.Unavailable)
+    let _ = h.step(mut rt)
+    assert !h.has(voice_id())
+    assert !h.has(voice_id().child("voice_label"))
+    // The sibling sits at the row's very start: the hidden button
+    // leaves neither an element nor a gap behind.
+    assert h.expect_rect(row_id().child("after")).x == h.expect_rect(row_id()).x
+}
+
+test "state changes replace the drawn form in place under the same key" {
+    let (rt, h) = boot(.Idle)
+    let _ = h.step(mut rt)
+    assert h.has(voice_id())
+    // Idle becomes listening: same element, now the stop control.
+    let _ = h.dispatch(mut rt, TestMsg.ToListening)
+    let _ = h.step(mut rt)
+    assert h.has(voice_id())
+    assert h.has(voice_id().child("voice_label"))
+    press_at(mut h, mut rt, voice_id())
+    assert rt.state.stops == 1u64
+    assert rt.state.starts == 0u64
+    // Listening becomes unavailable: the element is gone entirely.
+    let _ = h.dispatch(mut rt, TestMsg.ToUnavailable)
+    let _ = h.step(mut rt)
+    assert !h.has(voice_id())
+    // And back to idle: the start control again, under the same key.
+    let _ = h.dispatch(mut rt, TestMsg.ToIdle)
+    let _ = h.step(mut rt)
+    assert h.has(voice_id())
+    press_at(mut h, mut rt, voice_id())
+    assert rt.state.starts == 1u64
+    assert rt.state.stops == 1u64
+}
