@@ -1,10 +1,8 @@
 /// Oxide workspace: facade, app runtime, deterministic test harness, terminal app, and Blood CLI.
 Workspace {
-    members: ["pkg/oxide", "pkg/oxide.app", "pkg/oxide.test", "pkg/oxide.theme", "pkg/oxide.button", "pkg/oxide.field", "pkg/oxide.dialog", "pkg/oxide.appbar", "pkg/oxide.badge", "pkg/oxide.list", "pkg/oxide.agentrow", "pkg/oxide.msglist", "pkg/oxide.streamtext", "pkg/oxide.activity", "pkg/oxide.statusline", "pkg/oxide.voicebutton", "pkg/oxide.composer", "pkg/oxide.conncard", "pkg/oxide.nav", "apps/terminal", "tools/oxide", "hosts/android"]
+    members: ["pkg/oxide", "pkg/oxide.app", "pkg/oxide.test", "pkg/oxide.theme", "pkg/oxide.button", "pkg/oxide.field", "pkg/oxide.dialog", "pkg/oxide.appbar", "pkg/oxide.badge", "pkg/oxide.list", "pkg/oxide.agentrow", "pkg/oxide.msglist", "pkg/oxide.streamtext", "pkg/oxide.activity", "pkg/oxide.statusline", "pkg/oxide.voicebutton", "pkg/oxide.composer", "pkg/oxide.conncard", "pkg/oxide.nav", "apps/terminal", "apps/terrarium", "tools/oxide", "hosts/android", "hosts/android/terrarium"]
     grants: [
-        Grant { via: ["ui.terminal", "http"], source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Grant { via: ["ui.terminal", "http", "schedule"], source: .Blood, caps: [.Clock] }
-        Grant { via: ["ui.terminal", "http", "tls"], source: .Blood, caps: [.Fs] }
         Grant { via: ["ui.terminal", "http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
     ]
     toolchain: "0.0.28"

@@ -64,6 +64,21 @@ Artifacts:
   classes.dex stored (Kotlin host + kotlin-stdlib), native lib stored and 16 KiB aligned via
   zipalign -P 16.
 
+The Terrarium app builds through the same pipeline (same environment) with its own subcommand:
+
+~~~sh
+./build/oxide build-android-terrarium
+~~~
+
+Artifacts:
+
+- build/android/liboxide_terrarium.so — AArch64 Blood cdylib (hosts/android/terrarium/main.blood
+  + the package's own vendored copy of the Blood Android C host, compiled in View mode)
+- build/android/oxide-terrarium-debug.apk — signed debug APK (package com.rileycalhoun.terrarium,
+  arm64-v8a, min SDK 28, target 36); classes.dex carries the vendored Java BloodView classes
+  (compiled with javac) plus the thin Kotlin MainActivity and kotlin-stdlib. Per-app
+  intermediates live under build/android/<slug>/ so the two apps' classes never mix.
+
 The CLI steps mirror the pipeline: blood build cdylib -> Kotlin compile -> jar -> d8 -> aapt2 link
 -> jar u0f stage dex/lib -> zipalign -> apksigner sign/verify.
 

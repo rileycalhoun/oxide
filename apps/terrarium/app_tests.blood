@@ -1,0 +1,556 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Tests for the Terrarium app: pure client tests first (request
+/// shapes, response decoding, the retry table, flags, statuses,
+/// times, and the stream rules pinned for stage A2), then oxide.test
+/// harness tests over the real app, driven through the fake
+/// transport the client design settles: dispatch messages, read the
+/// requests the app issued from the client's outbox, and hand
+/// scripted responses to `apply_response` — the same seam the pump
+/// uses with real HTTP, minus the network.
+namespace terrarium
+
+// ---- Pure client tests ----
+
+test "a login request is a tokenless POST to /accounts/login with the device label in the body" {
+    let c = Client.new()
+    let _ = c.login("riley@example.com", "hunter2")
+    assert c.outbox.len() == 1u64
+    let r = c.outbox[0]
+    assert r.call is .Login && r.method is .Post
+    assert r.url == std.text.concat(BASE_URL, "/accounts/login")
+    assert r.bearer is .None
+    let body = r.body ?? ""
+    assert body.contains("\"email\":\"riley@example.com\"")
+    assert body.contains("\"password\":\"hunter2\"")
+    assert body.contains("\"device_label\":\"Terrarium on ")
+}
+
+test "a create request is a tokenless POST to /accounts carrying the invite code" {
+    let c = Client.new()
+    let _ = c.create_account("riley@example.com", "hunter2", "INV-123")
+    let r = c.outbox[0]
+    assert r.call is .CreateAccount && r.method is .Post
+    assert r.url == std.text.concat(BASE_URL, "/accounts")
+    assert r.bearer is .None
+    let body = r.body ?? ""
+    assert body.contains("\"invite_code\":\"INV-123\"")
+    assert body.contains("\"email\":\"riley@example.com\"")
+}
+
+test "token-carrying calls snapshot the stored token; login never does" {
+    let c = Client.new()
+    c.token = .Some("tok-1")
+    let _ = c.list_agents(.None)
+    let _ = c.hire("Ada")
+    let _ = c.logout()
+    let _ = c.login("riley@example.com", "hunter2")
+    assert c.outbox[0].bearer == .Some("tok-1")
+    assert c.outbox[1].bearer == .Some("tok-1")
+    assert c.outbox[2].bearer == .Some("tok-1")
+    // Even with an old token stored, a login call carries none: the
+    // new token replaces it only after login succeeds.
+    assert c.outbox[3].bearer is .None
+    // The list request with a cursor pages by the URL convention.
+    let _ = c.list_agents(.Some("a3"))
+    assert c.outbox[4].url == std.text.concat(BASE_URL, "/agents?cursor=a3")
+}
+
+test "a hire request posts the name with the stage's default role" {
+    let c = Client.new()
+    c.token = .Some("tok-1")
+    let _ = c.hire("Ada")
+    let r = c.outbox[0]
+    assert r.call is .HireAgent && r.method is .Post
+    assert r.url == std.text.concat(BASE_URL, "/agents")
+    let body = r.body ?? ""
+    assert body.contains("\"name\":\"Ada\"")
+    assert body.contains("\"role\":\"A general-purpose agent")
+}
+
+test "the error shape decodes, and only the closed code list is known" {
+    let e = parse_error("{\"error\":{\"code\":\"forbidden\",\"message\":\"invite code is not valid\"}}") ?? ApiError { code: "", message: "" }
+    assert e.code == "forbidden" && e.message == "invite code is not valid"
+    assert parse_error("{\"nope\":1}") is .None
+    assert parse_error("not json") is .None
+    assert code_known("unauthorized") && code_known("update_required") && code_known("rate_limited")
+    assert !code_known("teapot") && !code_known("")
+}
+
+test "the retry table follows section 11 per call kind and code" {
+    // Reads: up to three attempts for unavailable, growing delays.
+    assert retry_decision(.ListAgents, "unavailable", 1u64, .None) == .AfterMs(250u64)
+    assert retry_decision(.ListAgents, "unavailable", 2u64, .None) == .AfterMs(500u64)
+    assert retry_decision(.ListAgents, "unavailable", 3u64, .None) == .No
+    // Internal: one retry, reads and sends alike.
+    assert retry_decision(.ListAgents, "internal", 1u64, .None) == .AfterMs(250u64)
+    assert retry_decision(.ListAgents, "internal", 2u64, .None) == .No
+    assert retry_decision(.HireAgent, "internal", 1u64, .None) == .AfterMs(250u64)
+    // Sends: one automatic retry for unavailable.
+    assert retry_decision(.Login, "unavailable", 1u64, .None) == .AfterMs(250u64)
+    assert retry_decision(.Login, "unavailable", 2u64, .None) == .No
+    // Rate limited: never before Retry-After.
+    assert retry_decision(.ListAgents, "rate_limited", 1u64, .Some(5u64)) == .AfterMs(5000u64)
+    assert retry_decision(.ListAgents, "rate_limited", 3u64, .Some(5u64)) == .No
+    // Never retried: forbidden, maintenance, and logout whatever came back.
+    assert retry_decision(.CreateAccount, "forbidden", 1u64, .None) == .No
+    assert retry_decision(.ListAgents, "maintenance", 1u64, .None) == .No
+    assert retry_decision(.Logout, "unavailable", 1u64, .None) == .No
+}
+
+test "the agent list page decodes rows, flags, and the cursor, ignoring unknown fields" {
+    let page = parse_agents(FIXTURE) ?? AgentPage { agents: [], flags: [], next_cursor: .None }
+    assert page.agents.len() == 3u64
+    assert page.next_cursor == .Some("a3")
+    let ada = page.agents[0]
+    assert ada.id == "a1" && ada.name == "Ada" && ada.status == "working" && ada.unread && !ada.needs_you
+    assert ada.preview == "Reading the docs" && ada.last_activity_at == "2026-12-30T11:58:00Z"
+    // Flags ride the same response; an unknown flag is carried, not fatal.
+    assert page.flags.len() == 3u64
+    assert !flag_on(page.flags, "cross_account_connections")
+    assert flag_on(page.flags, "browser_automation")
+    assert parse_agents("{}") is .None
+    assert parse_agents("[]") is .None
+}
+
+test "an absent day-one flag means on; an absent later flag does not" {
+    let flags: Vec<FlagEntry> = []
+    assert flag_on(flags, "cross_account_connections")
+    assert flag_on(flags, "host_deploy")
+    assert !flag_on(flags, "some_future_flag")
+    let off: Vec<FlagEntry> = []
+    off.push(FlagEntry { name: "host_deploy", on: false })
+    assert !flag_on(off, "host_deploy")
+}
+
+test "status words cover the six settled statuses and nothing else" {
+    assert status_word("idle") == "Idle" && status_word("waking") == "Waking"
+    assert status_word("working") == "Working" && status_word("queued") == "Queued"
+    assert status_word("stopped") == "Stopped" && status_word("failed to start") == "Failed to start"
+    assert status_word("bogus") == "" && !status_known("bogus")
+    assert status_failed("failed to start") && !status_failed("working")
+}
+
+test "iso timestamps parse to epoch seconds, offsets and fractions included" {
+    assert iso_epoch_s("1970-01-01T00:00:00Z") == .Some(0i64)
+    assert iso_epoch_s("2026-12-30T00:00:00Z") == .Some(1798588800i64)
+    assert iso_epoch_s("2026-12-30T02:00:00+02:00") == .Some(1798588800i64)
+    assert iso_epoch_s("2026-12-29T19:00:00-05:00") == .Some(1798588800i64)
+    assert iso_epoch_s("2026-12-30T00:00:00.500Z") == .Some(1798588800i64)
+    assert iso_epoch_s("2026-13-01T00:00:00Z") is .None
+    assert iso_epoch_s("not a time") is .None
+    assert iso_epoch_s("") is .None
+}
+
+test "relative times read now, minutes, hours, weekday, then date" {
+    let now = 1798632000i64 // 2026-12-30T12:00:00Z, a Wednesday.
+    assert relative_time("2026-12-30T11:59:30Z", now) == "now"
+    assert relative_time("2026-12-30T11:55:00Z", now) == "5m"
+    assert relative_time("2026-12-30T10:00:00Z", now) == "2h"
+    assert relative_time("2026-12-28T12:00:00Z", now) == "Mon"
+    assert relative_time("2026-11-15T12:00:00Z", now) == "Nov 15"
+    assert relative_time("garbage", now) == ""
+    // Clock skew (activity ahead of the phone's clock) reads as now.
+    assert relative_time("2026-12-30T12:05:00Z", now) == "now"
+}
+
+test "the home order is needs-you first, failed counting, then most recent" {
+    let page = parse_agents(FIXTURE) ?? AgentPage { agents: [], flags: [], next_cursor: .None }
+    let sorted = sort_agents(page.agents)
+    // Grace needs you (10:00), Hopper failed to start (09:00, counts
+    // as needs-you), Ada is merely the most recent (11:58) and goes
+    // last despite being newest.
+    assert sorted[0].name == "Grace" && sorted[1].name == "Hopper" && sorted[2].name == "Ada"
+}
+
+test "the stream rules pinned for A2: sequence decisions, backoff ladder, event kinds" {
+    assert seq_decision(0u64, 1u64) == .Apply
+    assert seq_decision(4u64, 5u64) == .Apply
+    assert seq_decision(4u64, 4u64) == .Duplicate
+    assert seq_decision(4u64, 2u64) == .Duplicate
+    assert seq_decision(4u64, 6u64) == .Gap
+    assert backoff_s(0u64) == 1u64 && backoff_s(1u64) == 2u64 && backoff_s(2u64) == 4u64
+    assert backoff_s(3u64) == 8u64 && backoff_s(4u64) == 15u64 && backoff_s(9u64) == 30u64
+    assert stream_event_kind("text_delta") == .Some(.TextDelta)
+    assert stream_event_kind("run_stopped") == .Some(.RunStopped)
+    assert stream_event_kind("bogus") is .None
+    assert stream_event_terminal(.RunFinished) && !stream_event_terminal(.TextDelta)
+    assert STREAM_SILENCE_S == 45u64 && STREAM_STABLE_S == 30u64
+}
+
+// ---- Harness tests over the app ----
+
+/// The fixture page: three agents in an order the home sort must
+/// fix, flags with one day-one flag off and one absent, and a
+/// cursor. Grace needs you, Hopper failed to start, Ada is unread.
+const FIXTURE: str = "{\"agents\":[{\"id\":\"a1\",\"name\":\"Ada\",\"role\":\"Research\",\"status\":\"working\",\"preview\":\"Reading the docs\",\"last_activity_at\":\"2026-12-30T11:58:00Z\",\"unread\":true,\"needs_you\":false},{\"id\":\"a2\",\"name\":\"Grace\",\"role\":\"Ops\",\"status\":\"idle\",\"preview\":\"All quiet\",\"last_activity_at\":\"2026-12-30T10:00:00Z\",\"unread\":false,\"needs_you\":true},{\"id\":\"a3\",\"name\":\"Hopper\",\"role\":\"Build\",\"status\":\"failed to start\",\"preview\":\"\",\"last_activity_at\":\"2026-12-30T09:00:00Z\",\"unread\":false,\"needs_you\":false,\"future_field\":1}],\"flags\":{\"cross_account_connections\":false,\"browser_automation\":true,\"future_flag\":true},\"next_cursor\":\"a3\"}"
+
+const NOW_S: i64 = 1798632000i64 // 2026-12-30T12:00:00Z.
+
+fn boot() -> (oxide.app.Runtime<TerrariumApp, Msg>, oxide.test.Harness<Msg>) {
+    let app = TerrariumApp.new()
+    app.now_s = NOW_S
+    let rt: oxide.app.Runtime<TerrariumApp, Msg> = oxide.app.Runtime.new(app, 360.0, 640.0)
+    let harness = oxide.test.Harness.new<Msg>(512u64, 360.0, 640.0)
+    (move rt, move harness)
+}
+
+fn root() -> ui.Id { ui.Id.root().child("terrarium_app") }
+
+fn signin_field(key: str) -> ui.Id { root().child("signin").child(key).child(std.text.concat(key, "_input")) }
+
+fn tap(mut h: oxide.test.Harness<Msg>, mut rt: oxide.app.Runtime<TerrariumApp, Msg>, id: ui.Id) {
+    let r = h.expect_rect(id)
+    let cx = r.x + r.w / 2.0
+    let cy = r.y + r.h / 2.0
+    let _ = h.down(mut rt, cx, cy)
+    let _ = h.up(mut rt, cx, cy)
+}
+
+/// Hand a scripted response to the oldest outstanding request for
+/// `call`, through the same handler the pump uses.
+fn deliver(mut rt: oxide.app.Runtime<TerrariumApp, Msg>, call: Call, resp: Response) {
+    let due = rt.state.client.take_due(999_999_999_999u64)
+    let found = false
+    for req in move due {
+        if req.call == call && !found {
+            rt.state.apply_response(move req, resp)
+            found = true
+        }
+    }
+    assert found
+}
+
+fn ok(body: str) -> Response { Response { status: 200u64, body: body.clone() } }
+
+fn err(status: u64, code: str, message: str) -> Response {
+    Response { status, body: "{\"error\":{\"code\":\"${code}\",\"message\":\"${message}\"}}" }
+}
+
+/// Settle one frame after state changed outside the message loop
+/// (a delivered response): a Noop dispatch runs an update cycle and
+/// renders the new state, as the host loop's continuous presenting
+/// does in a real run.
+fn settle(mut h: oxide.test.Harness<Msg>, mut rt: oxide.app.Runtime<TerrariumApp, Msg>) {
+    let _ = h.dispatch(mut rt, Msg.Noop)
+}
+
+/// Sign in through the real form and land on the agent list with
+/// the fixture page applied.
+fn boot_signed_in() -> (oxide.app.Runtime<TerrariumApp, Msg>, oxide.test.Harness<Msg>) {
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    tap(mut h, mut rt, signin_field("email"))
+    let _ = h.text_input(mut rt, "riley@example.com")
+    tap(mut h, mut rt, signin_field("password"))
+    let _ = h.text_input(mut rt, "hunter2")
+    let _ = h.dispatch(mut rt, Msg.SubmitAuth)
+    deliver(mut rt, .Login, ok("{\"device_token\":\"tok-1\"}"))
+    deliver(mut rt, .ListAgents, ok(FIXTURE))
+    settle(mut h, mut rt)
+    (move rt, move h)
+}
+
+test "the sign-in screen renders the login form, and create adds the invite field" {
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    assert h.has(signin_field("email"))
+    assert h.has(signin_field("password"))
+    assert h.has(root().child("signin").child("auth_submit"))
+    assert !h.has(signin_field("invite"))
+    let _ = h.dispatch(mut rt, Msg.ToggleCreate)
+    assert h.has(signin_field("invite"))
+    assert h.has(root().child("signin").child("auth_submit"))
+}
+
+test "login success stores the token, drops the password, resets to the list, and fetches it" {
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    tap(mut h, mut rt, signin_field("email"))
+    let _ = h.text_input(mut rt, "riley@example.com")
+    tap(mut h, mut rt, signin_field("password"))
+    let _ = h.text_input(mut rt, "hunter2")
+    let _ = h.dispatch(mut rt, Msg.SubmitAuth)
+    // The issued request is the contract's login call.
+    assert rt.state.client.outbox.len() == 1u64
+    assert rt.state.client.outbox[0].call is .Login
+    deliver(mut rt, .Login, ok("{\"device_token\":\"tok-1\"}"))
+    assert rt.state.client.token == .Some("tok-1")
+    assert rt.state.password.value == ""
+    assert rt.state.account_label == "riley@example.com"
+    assert oxide.nav.Stack.current(rt.state.nav) == Screen.AgentList
+    // Landing on the list issues its fetch at once.
+    assert rt.state.client.outbox.len() == 1u64
+    assert rt.state.client.outbox[0].call is .ListAgents
+    assert rt.state.list_busy
+}
+
+test "the list renders the fixture rows in home order with their signals" {
+    let (rt, h) = boot_signed_in()
+    assert rt.state.agents.len() == 3u64
+    assert rt.state.agents[0].name == "Grace" && rt.state.agents[1].name == "Hopper" && rt.state.agents[2].name == "Ada"
+    assert rt.state.next_cursor == .Some("a3")
+    assert !flag_on(rt.state.flags, "cross_account_connections")
+    assert flag_on(rt.state.flags, "host_deploy")
+    // Rows and their signal elements exist: Ada's unread dot, and no
+    // unsent chip anywhere (nothing is unsent in M1).
+    let rows = root().child("agents_list")
+    assert h.has(rows.child("agent_a1"))
+    // Signal elements live in the row's second-line container.
+    let ada_sub = rows.child("agent_a1").child("agent_a1_sub")
+    assert h.has(ada_sub.child("agent_a1_dot"))
+    assert !h.has(rows.child("agent_a2").child("agent_a2_sub").child("agent_a2_dot"))
+    assert !h.has(ada_sub.child("agent_a1_count"))
+    // The app bar carries the account title and the hire action.
+    assert h.has(root().child("home_bar").child("home_bar_action"))
+}
+
+test "row paint maps the signals: needs-you words, failed colour, unread weight, dot and count" {
+    let t = oxide.theme.Theme.dark()
+    let grace = oxide.agentrow.resolve(t, oxide.agentrow.Row {
+        name: "Grace", status: status_word("idle"), preview: "All quiet", time: relative_time("2026-12-30T10:00:00Z", NOW_S),
+        unsent: 0u64, unread: false, needs_you: true, failed: false, large_text: false,
+    })
+    assert grace.status_text == "Needs you"
+    assert !grace.show_dot && !grace.show_count
+    let hopper = oxide.agentrow.resolve(t, oxide.agentrow.Row {
+        name: "Hopper", status: status_word("failed to start"), preview: "", time: "3h",
+        unsent: 0u64, unread: false, needs_you: false, failed: true, large_text: false,
+    })
+    // A failed start keeps its own words, in the error colour, even
+    // though it counts as needs-you for ordering.
+    assert hopper.status_text == "Failed to start" && hopper.status_fg == t.error
+    let ada = oxide.agentrow.resolve(t, oxide.agentrow.Row {
+        name: "Ada", status: status_word("working"), preview: "Reading the docs", time: "2m",
+        unsent: 2u64, unread: true, needs_you: false, failed: false, large_text: false,
+    })
+    assert ada.show_dot && ada.show_count
+    assert ada.name_font.face == ui.FACE_MEDIUM
+    let read = oxide.agentrow.resolve(t, oxide.agentrow.Row {
+        name: "Ada", status: "Working", preview: "", time: "2m",
+        unsent: 0u64, unread: false, needs_you: false, failed: false, large_text: false,
+    })
+    assert read.name_font.face == ui.FACE_REGULAR && !read.show_dot && !read.show_count
+}
+
+test "bad credentials show the server message in place and stay on sign-in" {
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    tap(mut h, mut rt, signin_field("email"))
+    let _ = h.text_input(mut rt, "riley@example.com")
+    tap(mut h, mut rt, signin_field("password"))
+    let _ = h.text_input(mut rt, "wrong")
+    let _ = h.dispatch(mut rt, Msg.SubmitAuth)
+    deliver(mut rt, .Login, err(401u64, "unauthorized", "invalid email or password"))
+    assert rt.state.auth_error == .Some("invalid email or password")
+    assert rt.state.client.token is .None
+    assert rt.state.password.value == ""
+    assert oxide.nav.Stack.current(rt.state.nav) == Screen.SignIn
+    settle(mut h, mut rt)
+    assert h.has(root().child("signin").child("auth_error"))
+}
+
+test "a bad invite is forbidden, with the server message in place on the create form" {
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    let _ = h.dispatch(mut rt, Msg.ToggleCreate)
+    tap(mut h, mut rt, signin_field("invite"))
+    let _ = h.text_input(mut rt, "INV-BAD")
+    tap(mut h, mut rt, signin_field("email"))
+    let _ = h.text_input(mut rt, "riley@example.com")
+    tap(mut h, mut rt, signin_field("password"))
+    let _ = h.text_input(mut rt, "hunter2")
+    let _ = h.dispatch(mut rt, Msg.SubmitAuth)
+    assert rt.state.client.outbox[0].call is .CreateAccount
+    deliver(mut rt, .CreateAccount, err(403u64, "forbidden", "invite code is not valid"))
+    assert rt.state.auth_error == .Some("invite code is not valid")
+    assert rt.state.client.token is .None
+    assert oxide.nav.Stack.current(rt.state.nav) == Screen.SignIn
+    // The invite code is kept on failure (it is dropped only after
+    // sign-up completes), so the user can fix it.
+    assert rt.state.invite.value == "INV-BAD"
+}
+
+test "create success drops the invite code and the password with the token stored" {
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    let _ = h.dispatch(mut rt, Msg.ToggleCreate)
+    tap(mut h, mut rt, signin_field("invite"))
+    let _ = h.text_input(mut rt, "INV-123")
+    tap(mut h, mut rt, signin_field("email"))
+    let _ = h.text_input(mut rt, "riley@example.com")
+    tap(mut h, mut rt, signin_field("password"))
+    let _ = h.text_input(mut rt, "hunter2")
+    let _ = h.dispatch(mut rt, Msg.SubmitAuth)
+    deliver(mut rt, .CreateAccount, ok("{\"account_id\":\"acc-1\",\"device_token\":\"tok-9\"}"))
+    assert rt.state.client.token == .Some("tok-9")
+    assert rt.state.invite.value == "" && rt.state.password.value == ""
+    assert oxide.nav.Stack.current(rt.state.nav) == Screen.AgentList
+}
+
+test "update_required raises the total block over sign-in, and retry re-opens the form" {
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    tap(mut h, mut rt, signin_field("email"))
+    let _ = h.text_input(mut rt, "riley@example.com")
+    tap(mut h, mut rt, signin_field("password"))
+    let _ = h.text_input(mut rt, "hunter2")
+    let _ = h.dispatch(mut rt, Msg.SubmitAuth)
+    deliver(mut rt, .Login, err(403u64, "update_required", "This version of Terrarium is too old."))
+    assert rt.state.blocked == .Some("This version of Terrarium is too old.")
+    settle(mut h, mut rt)
+    // The block is the whole screen: message, update, retry — and
+    // the form is not under it to be used.
+    assert h.has(root().child("version_block"))
+    assert h.has(root().child("version_block").child("block_update"))
+    assert h.has(root().child("version_block").child("block_retry"))
+    assert !h.has(signin_field("email"))
+    // Nothing else answers while blocked.
+    let _ = h.dispatch(mut rt, Msg.ToggleCreate)
+    assert rt.state.blocked is .Some(_)
+    // Retry with no token returns to the form for a fresh attempt.
+    let _ = h.dispatch(mut rt, Msg.BlockRetry)
+    assert rt.state.blocked is .None
+    let _ = h.step(mut rt)
+    assert h.has(signin_field("email"))
+}
+
+test "the empty state is the settled line with the hire button" {
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    tap(mut h, mut rt, signin_field("email"))
+    let _ = h.text_input(mut rt, "riley@example.com")
+    tap(mut h, mut rt, signin_field("password"))
+    let _ = h.text_input(mut rt, "hunter2")
+    let _ = h.dispatch(mut rt, Msg.SubmitAuth)
+    deliver(mut rt, .Login, ok("{\"device_token\":\"tok-1\"}"))
+    deliver(mut rt, .ListAgents, ok("{\"agents\":[],\"flags\":{}}"))
+    settle(mut h, mut rt)
+    assert rt.state.list_loaded && rt.state.agents.is_empty()
+    assert h.has(root().child("agents_empty"))
+    assert h.has(root().child("agents_empty").child("agents_empty_line"))
+    assert h.has(root().child("agents_empty").child("agents_empty_action"))
+    assert !h.has(root().child("agents_list"))
+}
+
+test "hire creates through the dialog and refreshes the list" {
+    let (rt, h) = boot_signed_in()
+    let _ = h.dispatch(mut rt, Msg.HireOpen)
+    let _ = h.step(mut rt)
+    assert h.has(root().child("hire_dialog"))
+    let name_id = root().child("hire_dialog").child("hire_dialog_panel").child("hire_name").child("hire_name_input")
+    tap(mut h, mut rt, name_id)
+    let _ = h.text_input(mut rt, "Newt")
+    let _ = h.dispatch(mut rt, Msg.HireSubmit)
+    assert rt.state.client.outbox.len() == 1u64
+    assert rt.state.client.outbox[0].call is .HireAgent
+    deliver(mut rt, .HireAgent, Response { status: 201u64, body: "{\"id\":\"a4\",\"name\":\"Newt\",\"role\":\"A general-purpose agent\",\"status\":\"waking\",\"preview\":\"\",\"last_activity_at\":\"2026-12-30T12:00:00Z\",\"unread\":false,\"needs_you\":false}" })
+    assert !rt.state.hire_open
+    // The hire lands by refreshing the list, which is now in flight.
+    assert rt.state.client.outbox.len() == 1u64
+    assert rt.state.client.outbox[0].call is .ListAgents
+    deliver(mut rt, .ListAgents, ok("{\"agents\":[{\"id\":\"a4\",\"name\":\"Newt\",\"role\":\"A general-purpose agent\",\"status\":\"waking\",\"preview\":\"\",\"last_activity_at\":\"2026-12-30T12:00:00Z\",\"unread\":false,\"needs_you\":false}],\"flags\":{}}"))
+    assert rt.state.agents.len() == 1u64 && rt.state.agents[0].name == "Newt"
+}
+
+test "a hire conflict shows in the dialog, which stays open" {
+    let (rt, h) = boot_signed_in()
+    let _ = h.dispatch(mut rt, Msg.HireOpen)
+    let name_id = root().child("hire_dialog").child("hire_dialog_panel").child("hire_name").child("hire_name_input")
+    let _ = h.step(mut rt)
+    tap(mut h, mut rt, name_id)
+    let _ = h.text_input(mut rt, "Ada")
+    let _ = h.dispatch(mut rt, Msg.HireSubmit)
+    deliver(mut rt, .HireAgent, err(409u64, "conflict", "an agent with that name already exists"))
+    assert rt.state.hire_open
+    assert rt.state.hire_error == .Some("an agent with that name already exists")
+    assert h.has(root().child("hire_dialog"))
+}
+
+test "sign-out clears the token at once, fires logout with it, and an unconfirmed server sign-out shows the settled line" {
+    let (rt, h) = boot_signed_in()
+    assert rt.state.client.token == .Some("tok-1")
+    let _ = h.dispatch(mut rt, Msg.SignOut)
+    // Local sign-out never waits: token gone, back on sign-in.
+    assert rt.state.client.token is .None
+    assert oxide.nav.Stack.current(rt.state.nav) == Screen.SignIn
+    assert rt.state.agents.is_empty()
+    // The logout call went out carrying the token it revokes.
+    assert rt.state.client.outbox.len() == 1u64
+    assert rt.state.client.outbox[0].call is .Logout
+    assert rt.state.client.outbox[0].bearer == .Some("tok-1")
+    // The server could not be reached: the settled line appears.
+    deliver(mut rt, .Logout, Response { status: 0u64, body: "" })
+    assert rt.state.notice == .Some(SIGNOUT_UNCONFIRMED)
+    settle(mut h, mut rt)
+    assert h.has(root().child("signin").child("app_notice"))
+}
+
+test "tapping a row opens the chat screen, fetches its history, and Back returns to the list" {
+    let (rt, h) = boot_signed_in()
+    tap(mut h, mut rt, root().child("agents_list").child("agent_a2"))
+    assert oxide.nav.Stack.current(rt.state.nav) == Screen.Chat { agent_id: "a2", name: "Grace" }
+    assert oxide.nav.Stack.depth(rt.state.nav) == 2u64
+    // Opening the chat issues the newest history page for the agent.
+    let due = rt.state.client.take_due(999_999_999_999u64)
+    assert due.len() == 1u64 && due[0].call is .ListMessages && due[0].agent_id == "a2"
+    let _ = h.step(mut rt)
+    assert h.has(root().child("chat"))
+    assert h.has(root().child("chat").child("chat_header"))
+    assert h.has(root().child("chat").child("composer"))
+    assert !h.has(root().child("agents_list"))
+    // Host Back (Escape) pops, per oxide.nav's binding, and the
+    // chat state goes with the screen.
+    let _ = h.key(mut rt, ui.KeyIn.Escape, ui.Mods {})
+    assert oxide.nav.Stack.current(rt.state.nav) == Screen.AgentList
+    assert oxide.nav.Stack.depth(rt.state.nav) == 1u64
+    assert rt.state.chat is .None
+}
+
+test "an unauthorized list response ends the session and lands on sign-in with the server message" {
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    tap(mut h, mut rt, signin_field("email"))
+    let _ = h.text_input(mut rt, "riley@example.com")
+    tap(mut h, mut rt, signin_field("password"))
+    let _ = h.text_input(mut rt, "hunter2")
+    let _ = h.dispatch(mut rt, Msg.SubmitAuth)
+    deliver(mut rt, .Login, ok("{\"device_token\":\"tok-1\"}"))
+    deliver(mut rt, .ListAgents, err(401u64, "unauthorized", "session expired"))
+    assert rt.state.client.token is .None
+    assert rt.state.agents.is_empty()
+    assert rt.state.auth_error == .Some("session expired")
+    assert oxide.nav.Stack.current(rt.state.nav) == Screen.SignIn
+}
+
+test "a failed read retries on the client's schedule, then lands" {
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    tap(mut h, mut rt, signin_field("email"))
+    let _ = h.text_input(mut rt, "riley@example.com")
+    tap(mut h, mut rt, signin_field("password"))
+    let _ = h.text_input(mut rt, "hunter2")
+    let _ = h.dispatch(mut rt, Msg.SubmitAuth)
+    deliver(mut rt, .Login, ok("{\"device_token\":\"tok-1\"}"))
+    deliver(mut rt, .ListAgents, err(503u64, "unavailable", "harness is restarting"))
+    // The read is requeued as attempt 2, not due yet, list still busy.
+    assert rt.state.list_busy
+    assert rt.state.client.outbox.len() == 1u64
+    assert rt.state.client.outbox[0].attempt == 2u64
+    assert rt.state.client.outbox[0].not_before_ns > 0u64
+    assert rt.state.client.take_due(0u64).is_empty()
+    // After the delay the same request is due, and its success lands.
+    rt.state.now_ns = rt.state.client.outbox[0].not_before_ns
+    deliver(mut rt, .ListAgents, ok(FIXTURE))
+    assert rt.state.list_loaded && rt.state.agents.len() == 3u64
+    assert rt.state.list_error is .None
+}
+
+test "focus meets the new screen's first control after the change, through the deferred command" {
+    let (rt, h) = boot_signed_in()
+    // Sign-in success recorded the list's first control; two updates
+    // later (the drain's pass, then the command) focus sits on it.
+    let _ = h.dispatch(mut rt, Msg.Noop)
+    let _ = h.dispatch(mut rt, Msg.Noop)
+    assert ui.Scene.focused(h.scene) == root().child("home_bar").child("home_bar_action")
+}

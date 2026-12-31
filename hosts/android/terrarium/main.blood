@@ -1,0 +1,294 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Android BloodView entry points for the Terrarium app (package
+/// hosts/android/terrarium/; see its package.blood for the layout).
+/// Mirrors the terminal's NativeActivity entry (hosts/android/main.blood)
+/// in shape — the same
+/// blood_android_open/close/event/snapshot ABI over an oxide.app Runtime and a
+/// ui.android Surface — with the View-mode deltas from pkg/ui/android's README:
+/// the native editor events are pre-routed to an entry-owned ui.android.Editor,
+/// insets arrive as EV_EDGES, the frame presents only on EV_TICK via
+/// step/overlay/show so the focused field's native editor can draw its text,
+/// and REQ_BACK is reported while the nav stack can pop (predictive Back stays
+/// enabled; the View turns Back into Escape, which the app's nav binding
+/// already answers).
+///
+/// The editor adapter: oxide.composer's multiline form declares a Scene
+/// platform field, while Blood's native editor is driven by an app-owned
+/// ui.android.Editor. The entry owns that Editor for the one platform field
+/// the app declares (the chat composer) and bridges the two state triples:
+/// the app's (draft, draft_sel, draft_rev) in ChatState and the Editor's
+/// (value, selection, revision). Editor-originated writes are forwarded to
+/// the app as Msg.DraftChanged; app-originated writes are mirrored back with
+/// Editor.set. See mirror_editor for the one refinement the app's
+/// caret-at-end normalization forces.
+namespace terrarium.android
+
+const SNAPSHOT_MAGIC: [u8; 4] = [79u8, 88u8, 84u8, 82u8] // OXTR
+
+pub struct AndroidState {
+    pub rt: oxide.app.Runtime<terrarium.TerrariumApp, terrarium.Msg>
+    pub surface: ui.android.Surface<terrarium.Msg>
+    pub editor: ui.android.Editor
+    /// Editor budget source for Surface.requests: true while the last tick's
+    /// overlay found the focused field presented (its native editor is live).
+    pub editor_live: bool = false
+    /// The agent whose chat the editor currently mirrors; a change resets it.
+    pub chat_agent: str = ""
+}
+
+fn fresh_editor() -> ui.android.Editor {
+    ui.android.Editor { keyboard: ui.android.Keyboard.Message, action: ui.android.ReturnKey.Send }
+}
+
+/// The snapshot carries no app payload in M1: the session token is in-memory
+/// only (sealed storage is a later milestone), so an activity recreation
+/// restarts the app at sign-in exactly like a process restart does. The
+/// header exists so the round trip is well-formed and versioned.
+fn encode_snapshot(mut out: [u8]) -> u64 {
+    let required = 5u64
+    if out.len < required { return required }
+    out[0] = SNAPSHOT_MAGIC[0]
+    out[1] = SNAPSHOT_MAGIC[1]
+    out[2] = SNAPSHOT_MAGIC[2]
+    out[3] = SNAPSHOT_MAGIC[3]
+    out[4] = 1u8
+    required
+}
+
+@export("blood_android_open")
+pub fn android_open(snapshot: [u8]) -> u64 {
+    let _ = snapshot
+    let app = terrarium.TerrariumApp.new()
+    let rt = oxide.app.Runtime.new(move app, 412.0, 824.0)
+    let state = AndroidState {
+        rt: move rt,
+        surface: ui.android.Surface.new<terrarium.Msg>(512u64, ui.tokens.Theme.Dark),
+        editor: fresh_editor(),
+    }
+    let boxed = std.hot.try_box_new<AndroidState>(move state)
+    match move boxed {
+        .Ok(handle) => {
+            let .Some(state) = std.hot.try_box_take<AndroidState>(handle) else { return 0u64 }
+            let win = state.surface.inner.window
+            let rt = state.rt
+            oxide.app.dispatch(mut win, mut rt, terrarium.Msg.Boot)
+            state.surface.inner.window = move win
+            state.rt = move rt
+            std.hot.box_put<AndroidState>(handle, move state)
+            handle
+        }
+        .Err(_) => 0u64
+    }
+}
+
+@export("blood_android_close")
+pub fn android_close(handle: u64) -> bool {
+    let .Some(state) = std.hot.try_box_take<AndroidState>(handle) else { return false }
+    let _ = state
+    std.hot.try_box_drop<AndroidState>(handle)
+}
+
+/// An EV_SUBMIT payload is accepted only for the field the native editor
+/// is attached to, at the revision the editor last observed (the same
+/// check Editor.receive makes for EV_EDIT).
+fn submit_ok(editor_revision: u64, fid: ui.Id, data: [u8]) -> bool {
+    if fid.is_none() || data.len() < 16u64 { return false }
+    std.bytes.load_u64_le(data, 0u64) == fid.bits
+        && std.bytes.load_u64_le(data, 8u64) == editor_revision
+}
+
+/// Forward the app runtime's queued announcements to the host's
+/// accessibility queue (BloodView drains it through takeAnnouncements).
+/// Clipboard is not synced: the vendored C host implements no
+/// blood_ui_clipboard_* entry points, and the native editor handles its
+/// own clipboard while a field is focused.
+fn sync_announcements(mut rt: oxide.app.Runtime<terrarium.TerrariumApp, terrarium.Msg>, handle: u64)
+    needs { ui.WindowHost }
+{
+    if !rt.host.announcements_pending() { return }
+    for text in rt.host.take_announcements() {
+        let bytes = std.bytes.of_str(text)
+        let _ = ui.WindowHost.a11y_announce(handle, bytes.view_of(), 1u64)
+    }
+}
+
+fn reply_flags(state: AndroidState) -> u32 {
+    let budget: u32 = if state.editor_live { 1u32 } else { 0u32 }
+    let flags = ui.android.Surface.requests(state.surface, budget, true)
+    let back = if oxide.nav.Stack.can_pop(state.rt.state.nav) { ui.android.REQ_BACK } else { 0u32 }
+    flags | ui.android.REQ_WANTS_FRAME | back
+}
+
+@export("blood_android_event")
+pub fn android_event(
+    handle: u64,
+    kind: u32,
+    mods: u32,
+    a: i32,
+    b: i32,
+    now_ns: u64,
+    reduce_motion: bool,
+    text: [u8],
+) -> u32 {
+    let _ = reduce_motion
+    let .Some(state) = std.hot.try_box_take<AndroidState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<AndroidState>(handle, move state) }
+    // EV_EDGES is handled on the whole state (it writes the surface's
+    // insets), before the scene and runtime are taken out of it.
+    if kind == ui.android.EV_EDGES {
+        if ui.android.Edges.decode(text) is .Some(edges) {
+            let c = edges.combined()
+            let _ = ui.android.Surface.set_insets(mut state.surface, c)
+            state.rt.state.insets = ui.Insets { left: c.left, top: c.top, right: c.right, bottom: c.bottom }
+            state.surface.inner.window.invalidate()
+        }
+        return reply_flags(state)
+    }
+    let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
+    let win = state.surface.inner.window
+    let rt = state.rt
+    let editor = state.editor
+    let chat_agent = state.chat_agent
+    if kind == ui.android.EV_EDIT || kind == ui.android.EV_EDITOR_HEIGHT {
+        // The native editor's writes land before normal routing
+        // (pkg/ui/android README); an accepted edit becomes the app's
+        // whole-value DraftChanged, the seam the app already exposes.
+        let fid = win.focused()
+        if ui.android.Editor.receive(mut editor, fid, ev, text) && kind == ui.android.EV_EDIT {
+            oxide.app.dispatch(mut win, mut rt, terrarium.Msg.DraftChanged(editor.value.clone()))
+        }
+    } else if kind == ui.android.EV_SUBMIT {
+        // ev.a: 0 Done, 1 Next, 2 Send, 3 Ctrl+Enter. The composer's
+        // editor action is Send; the model's current value is the
+        // message (edits already arrived as EV_EDIT), so Send is the
+        // app's own send message, same as its Enter binding.
+        let fid = win.focused()
+        if a == 2i32 && submit_ok(editor.revision, fid, text) {
+            oxide.app.dispatch(mut win, mut rt, terrarium.Msg.SendMessage)
+        }
+    } else if kind == ui.engine.EV_PREEDIT || kind == ui.engine.EV_COMMIT {
+        let txt = std.text.from_utf8_lossy(text)
+        match ui.engine.HostEvent.ime_input(ev, move txt) {
+            .Some(inp) => { oxide.app.input(mut win, mut rt, inp) }
+            .None => {}
+        }
+    } else {
+        ui.android.route(mut win, mut rt, ev)
+    }
+    let is_resize = kind == ui.engine.EV_RESIZE
+    let is_tick = kind == ui.engine.EV_TICK
+    if is_resize {
+        let w: f32 = a.to_f32() / 16.0
+        let h: f32 = b.to_f32() / 16.0
+        oxide.app.App.on_event(mut rt.state, .Resize { width: w, height: h }, mut rt.host)
+        rt.host.width = w
+        rt.host.height = h
+    }
+    if is_tick {
+        oxide.app.App.on_event(mut rt.state, .Tick { now_ns }, mut rt.host)
+        // The network pumps run under the same provide stack as the
+        // desktop entry (apps/terrarium/main.blood): the harness
+        // client's transports and the stream layer, cleartext-local
+        // for M1 exactly as there.
+        provide { tls.Unaudited } {
+            provide {
+                std.sys.Net.Live,
+                std.sys.Poll.Live,
+                std.sys.Clock.Live,
+                std.sys.Random.Live,
+                std.sys.Dns.Live,
+                std.sys.TlsRoots.Live,
+                http.DnsLookup,
+                http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
+                http.TlsNone,
+                std.tasks.Tasks = std.tasks.PoolTasks,
+                terrarium.StreamIoLive,
+                ui.WindowHost,
+            } {
+                rt.state.pump_client()
+                rt.state.pump_stream()
+            }
+        }
+        // Mirror the app's composer draft into the entry's Editor. A
+        // value difference is an app-originated write (clear on send,
+        // a programmatic replace): the app's value and selection win
+        // wholesale through Editor.set, one revision bump.
+        // Selection-only differences are left alone on purpose: the
+        // app normalizes its selection to caret-at-end after every
+        // host write (its DraftChanged handler), while the native
+        // editor's live selection is the truthful one mid-edit;
+        // mirroring the normalized selection back would drag the
+        // user's caret to the end on every frame and bump the
+        // revision under in-flight IME writes.
+        match rt.state.chat {
+            .Some(c) => {
+                if chat_agent != c.agent_id {
+                    chat_agent = c.agent_id.clone()
+                    editor = fresh_editor()
+                }
+                if editor.value != c.draft {
+                    ui.android.Editor.set(mut editor, c.draft.clone(), c.draft_sel.anchor, c.draft_sel.caret)
+                }
+            }
+            .None => {
+                if !editor.value.is_empty() || !chat_agent.is_empty() {
+                    editor = fresh_editor()
+                    chat_agent = ""
+                }
+            }
+        }
+    }
+    oxide.app.pump(mut win, mut rt)
+    state.surface.inner.window = move win
+    state.rt = move rt
+    state.editor = move editor
+    state.chat_agent = move chat_agent
+    if is_tick {
+        // Present only on tick, with the editor overlay between step
+        // and show: step draws the frame, overlay removes the focused
+        // field's own text run and field marks (the native editor
+        // draws that text itself), show presents what remains.
+        provide { ui.WindowHost } {
+            ui.android.Surface.step(mut state.surface, state.rt, handle)
+            let fid = state.surface.inner.window.focused()
+            state.editor_live = ui.android.Surface.overlay(mut state.surface, fid)
+            ui.android.Surface.show(mut state.surface, handle)
+            sync_announcements(mut state.rt, handle)
+        }
+    }
+    reply_flags(state)
+}
+
+@export("blood_android_snapshot")
+pub fn android_snapshot(handle: u64, mut out: [u8]) -> u64 {
+    let .Some(state) = std.hot.try_box_take<AndroidState>(handle) else { return 0u64 }
+    defer { std.hot.box_put<AndroidState>(handle, move state) }
+    let _ = state
+    encode_snapshot(mut out)
+}
+
+/// The host queries the focused editor's serialized state through this
+/// export (size first, then a buffer of that size); Editor.write
+/// returns 0 when no platform field is focused and presented.
+@export("blood_android_editor")
+pub fn android_editor(handle: u64, mut out: [u8]) -> u64 {
+    let .Some(state) = std.hot.try_box_take<AndroidState>(handle) else { return 0u64 }
+    defer { std.hot.box_put<AndroidState>(handle, move state) }
+    let fid = state.surface.inner.window.focused()
+    ui.android.Editor.write(state.editor, state.surface, fid, mut out)
+}
+
+extern service ViewBridge {
+    fn register(vm: u64) -> i32 = "blood_android_register_view"
+}
+
+/// View-mode library entry: registering the BloodView natives with the
+/// JVM is what makes the vendored Java host classes callable.
+@export("JNI_OnLoad")
+pub fn jni_on_load(vm: u64, reserved: u64) -> i32 needs { ViewBridge } {
+    let _ = reserved
+    ViewBridge.register(vm)
+}
+
+pub fn main() -> u8 { 0u8 }

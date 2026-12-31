@@ -1,0 +1,29 @@
+/// Terrarium app (M1): the named-agent client for the Terrarium harness — sign-in, the agent list, and the harness client layer, built on the oxide kit. Blood only; the Android entry follows the terminal app's pattern and lands with the host update.
+Package {
+    name: "terrarium"
+    version: "0.1.0"
+    entry: "terrarium.main"
+    deps: [
+        Dep { name: "oxide.app" }
+        Dep { name: "oxide.theme" }
+        Dep { name: "oxide.nav" }
+        Dep { name: "oxide.appbar" }
+        Dep { name: "oxide.agentrow" }
+        Dep { name: "oxide.list" }
+        Dep { name: "oxide.field" }
+        Dep { name: "oxide.button" }
+        Dep { name: "oxide.msglist" }
+        Dep { name: "oxide.streamtext" }
+        Dep { name: "oxide.activity" }
+        Dep { name: "oxide.statusline" }
+        Dep { name: "oxide.composer" }
+        Dep { name: "oxide.voicebutton" }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "ui.doc", source: .Blood }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+    ]
+    test_deps: [Dep { name: "oxide.test" }]
+    ffi: .Some { value: Ffi { symbols: [] } }
+}

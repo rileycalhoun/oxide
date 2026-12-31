@@ -1,0 +1,1512 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// The chat screen and the run-event stream state machine (stage
+/// A2): one agent's session as oxide.msglist rows, the reply
+/// streaming through oxide.streamtext, tool activity through
+/// oxide.activity, the multiline composer, and the quiet status
+/// line — plus the client half of section 11's stream rules.
+///
+/// State split: `ChatState` holds the open chat's rows, composer
+/// draft, and fetch state; the app holds the run tracks and the
+/// durable per-run cursors (they outlive any one chat screen — a
+/// run keeps going server-side while the user is on the list, and
+/// its cursor is what a later reattach resumes from). Handlers here
+/// take the app and, where they need it, the chat state the caller
+/// took out of `s.chat`; the caller puts it back.
+///
+/// The stream's sequencing rules are client.blood's pinned ones
+/// (seq_decision, the backoff ladder, the silence and stability
+/// numbers); this file is where they are applied. Events are
+/// applied through `apply_stream_event`, a plain state method the
+/// pump feeds from the transport (stream_io.blood) and tests feed
+/// with scripted events — the same seam shape as `apply_response`.
+///
+/// Wire limits, named rather than papered over: the contract's
+/// activity event carries only a line of text (no outcome, no
+/// command/output pair), so activity rows here are the lines as
+/// carried, all settled as done lines; the expansion detail
+/// section 26 describes needs the full command and captured
+/// output, which the wire does not carry, so no line here ever
+/// carries a detail. History carries messages only, so a finished
+/// run's activity block exists only in the live view; a history
+/// rebuild (the refetch path) replaces the run's streamed rows
+/// with what the server kept, per the contract.
+namespace terrarium
+
+/// Section 26's stop-failure line, exactly as settled.
+pub const STOP_FAILED_LINE: str = "Could not stop. Check your connection and try again."
+
+/// Section 26's stopped line, exactly as settled.
+pub const STOPPED_LINE: str = "Stopped. Work so far is saved above."
+
+/// The plain line for a screen whose agent is gone (section 11:
+/// a plain "gone" line on the screen the user is looking at, then
+/// back to the home screen).
+pub const GONE_LINE: str = "This agent is gone."
+
+/// Section 11's label for a message the server accepted into the
+/// queue: the word, with its queue position.
+fn queued_label(position: u64) -> str {
+    let out = "Queued — position "
+    out.push_u64(position)
+    out
+}
+
+/// A local user message's send state, in section 11's outbox
+/// words. The durable sealed outbox itself is milestone M2; in
+/// this stage sends are direct, so a message is in one of these
+/// states only while its direct send is unresolved.
+@derive(Copy, Eq, Show)
+pub enum SendMark {
+    /// The send (or its one automatic retry) is in flight.
+    Sending
+    /// The server accepted the message and its run started.
+    Sent
+    /// The server accepted the message into the queue.
+    Queued { position: u64 }
+    /// Maintenance turned the send away: not sent yet. The row
+    /// carries the plain "Not sent yet" label; resending waits
+    /// for the outbox's flush triggers, which are M2's.
+    Waiting
+    /// The send ultimately failed. Retryable failures offer the
+    /// tap-to-retry the contract settles; the retry reuses the
+    /// same idempotency key.
+    Failed { retryable: bool }
+}
+
+/// One conversation row. The list state's heights are derived from
+/// these, in this order, by `row_h`.
+pub enum ChatRow {
+    /// A user message: the server's message id once history has
+    /// carried it, the send's idempotency key until then.
+    User { id: str, text: str, mark: SendMark }
+    /// A settled agent message (from history, or a streamed reply
+    /// whose final message has been verified against history).
+    Agent { id: str, text: str }
+    /// A run's reply: oxide.streamtext's row, live while its run
+    /// is going.
+    Reply { text: str, live: bool }
+    /// A run's activity block: oxide.activity's lines in call
+    /// order, and whether the done lines are expanded.
+    Activity { lines: Vec<oxide.activity.Line>, expanded: bool }
+    /// A plain closing line: an error line (the run's failure
+    /// words) or the stopped line.
+    Note { stopped: bool, text: str }
+}
+
+/// Where a run stands, as the app tracks it.
+@derive(Copy, Eq, Show)
+pub enum RunPhase {
+    /// Accepted by the server, waiting for its turn.
+    Queued
+    /// Running (its stream may or may not be open right now).
+    Live
+    /// A stop is in flight; the run has not ended yet.
+    Stopping
+    /// Ended (finished, failed, or stopped) and settled.
+    Closed
+    /// The harness says it is not there (deleted under us).
+    Gone
+}
+
+/// One run the app knows about this session: the ones it started
+/// (send responses) and the ones it reattached to. Row indices
+/// point into the open chat's rows while that chat shows this
+/// run's agent; they are meaningless (and reset) otherwise.
+pub struct RunTrack {
+    pub run_id: str
+    pub agent_id: str
+    pub phase: RunPhase = .Queued
+    pub activity_row: Option<u64> = .None
+    pub reply_row: Option<u64> = .None
+    pub final_message_id: Option<str> = .None
+    /// A run read (refetch or stop-settling) is in flight for this
+    /// run; guards against issuing the same read twice.
+    pub get_run_in_flight: bool = false
+}
+
+/// The open chat's state. One chat is open at a time (the nav
+/// stack's top); leaving the chat drops this, and the run tracks
+/// and cursors in the app carry what a reattach needs.
+pub struct ChatState {
+    pub agent_id: str
+    pub name: str
+    pub rows: Vec<ChatRow> = []
+    pub list: oxide.msglist.State
+    /// The list state's current viewport height, kept here because
+    /// the state does not hand it back; rebuilds reuse it.
+    pub list_view_h: f32 = 400.0
+    pub history_cursor: Option<str> = .None
+    pub history_loaded: bool = false
+    pub history_busy: bool = false
+    pub history_error: Option<str> = .None
+    // The composer draft: the caller-owned triple the multiline
+    // composer requires, plus the caller's line counts.
+    pub draft: str = ""
+    pub draft_sel: ui.doc.Selection = ui.doc.Selection { anchor: 0u64, caret: 0u64 }
+    pub draft_rev: u64 = 0u64
+    pub draft_lines: u64 = 1u64
+    pub draft_caret_line: u64 = 0u64
+    /// The quiet status line's current state (section 11: it is
+    /// the only surface connection and send states ever take).
+    pub status: Option<oxide.statusline.State> = .None
+    /// Maintenance is on (a call said so and no read has succeeded
+    /// since): the composer is gated and the line shows.
+    pub maintenance: bool = false
+    pub maintenance_line: str = ""
+    /// The run a refetch is in flight for (the fixed path: run
+    /// read, then the newest history page, then reconcile).
+    pub refetch_run: Option<str> = .None
+    /// The run whose final message a newest-page fetch is
+    /// verifying (run-end handling).
+    pub verify_run: Option<str> = .None
+    pub verify_final_id: str = ""
+    /// The run a successful stop is settling through a run read
+    /// because the stream was not open to settle it.
+    pub stop_settle: Option<str> = .None
+    /// The agent is gone: the screen shows the plain line, and the
+    /// next update but one takes the user back to the list.
+    pub gone: bool = false
+    pub gone_shown: bool = false
+}
+
+pub fn ChatState.new(agent_id: str, name: str, view_h: f32) -> ChatState {
+    ChatState {
+        agent_id: agent_id.clone(),
+        name: name.clone(),
+        list: oxide.msglist.State.new(view_h),
+        list_view_h: view_h,
+    }
+}
+
+// ---- Tracks and cursors (app-level) ----
+
+fn track_idx(s: TerrariumApp, run_id: str) -> Option<u64> {
+    for i in 0..s.runs.len() {
+        if s.runs[i].run_id == run_id { return .Some(i) }
+    }
+    .None
+}
+
+fn track_for_agent(s: TerrariumApp, agent_id: str) -> Option<u64> {
+    // The earliest run for the agent that has not closed: runs go
+    // in send order, one at a time.
+    for i in 0..s.runs.len() {
+        let ph = s.runs[i].phase
+        if s.runs[i].agent_id == agent_id && !(ph is .Closed) && !(ph is .Gone) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+fn cursor_applied(s: TerrariumApp, run_id: str) -> u64 {
+    for cur in s.cursors {
+        if cur.run_id == run_id { return cur.applied }
+    }
+    0u64
+}
+
+/// Advance (or create) a run's durable cursor, in the same write
+/// that applies the event it numbers.
+fn cursor_set(mut s: TerrariumApp, run_id: str, agent_id: str, applied: u64) {
+    for i in 0..s.cursors.len() {
+        if s.cursors[i].run_id == run_id {
+            s.cursors[i].applied = applied
+            return
+        }
+    }
+    s.cursors.push(StreamCursor {
+        run_id: run_id.clone(),
+        agent_id: agent_id.clone(),
+        account_id: s.account_id.clone(),
+        applied,
+    })
+}
+
+fn cursor_drop(mut s: TerrariumApp, run_id: str) {
+    let kept: Vec<StreamCursor> = []
+    for cur in move std.mem.take(mut s.cursors) {
+        if cur.run_id != run_id { kept.push(move cur) }
+    }
+    s.cursors = kept
+}
+
+/// The run the stream should be following right now: the open
+/// chat's agent's earliest unclosed run. None when no chat is
+/// open or the open chat's agent has no live run.
+fn desired_run(s: TerrariumApp) -> Option<str> {
+    let .Some(c) = s.chat else { return .None }
+    match oxide.nav.Stack.current(s.nav) {
+        .Chat { agent_id, .. } => {
+            if agent_id != c.agent_id { return .None }
+            let .Some(i) = track_for_agent(s, agent_id) else { return .None }
+            .Some(s.runs[i].run_id.clone())
+        }
+        _ => .None,
+    }
+}
+
+fn run_live(s: TerrariumApp, run_id: str) -> bool {
+    let .Some(i) = track_idx(s, run_id) else { return false }
+    let ph = s.runs[i].phase
+    ph is .Queued || ph is .Live || ph is .Stopping
+}
+
+// ---- Row geometry ----
+//
+// The kit offers draw code no wrapped-line measurement, so the
+// caller counts display lines: the estimate below counts bytes
+// per line at roughly half the type size per character, split on
+// hard breaks. It is the same estimate for heights and for the
+// composer's growth counts, so the two never disagree.
+
+fn chars_per_line(view_w: f32, size_pt: f32) -> u64 {
+    let w = (view_w - 32.0) / (size_pt * 0.46)
+    if w < 8.0 { 8u64 } else { w.to_u64() }
+}
+
+fn seg_lines(bytes: u64, cpl: u64) -> u64 {
+    if bytes == 0u64 { 1u64 } else { (bytes + cpl - 1u64) / cpl }
+}
+
+fn wrapped_lines(text: str, cpl: u64) -> u64 {
+    let total = 0u64
+    let seg = 0u64
+    let i = 0u64
+    while i < text.len() {
+        if text.byte(i) == 10u8 {
+            total += seg_lines(seg, cpl)
+            seg = 0u64
+        } else {
+            seg += 1u64
+        }
+        i += 1u64
+    }
+    total + seg_lines(seg, cpl)
+}
+
+fn caption_h(t: oxide.theme.Theme) -> f32 { t.caption.size_pt * t.caption.line_height }
+
+fn mark_label(mark: SendMark) -> Option<str> {
+    match mark {
+        .Sending => .Some("Sending…"),
+        .Sent => .None,
+        .Queued { position } => .Some(queued_label(position)),
+        .Waiting => .Some("Not sent yet"),
+        .Failed { retryable } => .Some(if retryable { "Couldn't send — will retry" } else { "Not sent" }),
+    }
+}
+
+/// Whether a retry applies to the mark at all: the retry
+/// handler's guard. Only the retryable Failed row draws the
+/// control (a "Retry now" button beside its plain-text label);
+/// the Waiting row's resend arrives with M2's outbox.
+fn mark_retryable(mark: SendMark) -> bool {
+    match mark {
+        .Waiting => true,
+        .Failed { retryable } => retryable,
+        _ => false,
+    }
+}
+
+fn activity_counts(s: TerrariumApp, lines: Vec<oxide.activity.Line>) -> oxide.activity.Counts {
+    let cpl = chars_per_line(s.view_w, s.theme.secondary.size_pt)
+    let done_items = 0u64
+    let done_lines = 0u64
+    let failed = 0u64
+    for ln in lines {
+        if ln.failed {
+            failed += 1u64
+        } else {
+            done_items += 1u64
+            done_lines += wrapped_lines(ln.text, cpl)
+        }
+    }
+    oxide.activity.Counts { done_items, done_lines, failed, detail_lines: 0u64 }
+}
+
+/// The height the list state is told for one row. Must match what
+/// `draw_chat_row` draws, element for element.
+fn row_h(s: TerrariumApp, row: ChatRow) -> f32 {
+    let t = s.theme
+    match row {
+        .User { text, mark, .. } => {
+            let lines = wrapped_lines(text, chars_per_line(s.view_w, t.body.size_pt))
+            let base = oxide.msglist.text_row_h(t, .User, lines)
+            match mark {
+                .Sent => base,
+                .Failed { retryable: true } => base + caption_h(t) + oxide.button.resolve(t, .Secondary, true).height,
+                _ => base + caption_h(t),
+            }
+        }
+        .Agent { text, .. } => {
+            let lines = wrapped_lines(text, chars_per_line(s.view_w, t.body.size_pt))
+            oxide.streamtext.row_h(t, lines, false)
+        }
+        .Reply { text, live } => {
+            let lines = wrapped_lines(text, chars_per_line(s.view_w, t.body.size_pt))
+            oxide.streamtext.row_h(t, lines, live)
+        }
+        .Activity { lines, expanded } => {
+            if lines.is_empty() {
+                // The block a run opens with, before any activity
+                // has landed: drawn as nothing, at no height.
+                0.0
+            } else {
+                oxide.activity.block_h(t, expanded, activity_counts(s, lines))
+            }
+        }
+        .Note { stopped, text } => {
+            let kind = if stopped { oxide.msglist.Kind.StoppedLine } else { oxide.msglist.Kind.ErrorLine }
+            let step = if stopped { t.secondary } else { t.body }
+            oxide.msglist.text_row_h(t, kind, wrapped_lines(text, chars_per_line(s.view_w, step.size_pt)))
+        }
+    }
+}
+
+fn heights_of(s: TerrariumApp, c: ChatState) -> Vec<f32> {
+    let hs: Vec<f32> = []
+    for row in c.rows { hs.push(row_h(s, row)) }
+    hs
+}
+
+/// Rebuild the chat's list state from its rows, keeping the scroll
+/// position (or the bottom pin) the user had. Used whenever a
+/// row's height changes somewhere other than the last row, and
+/// whenever rows are inserted or removed: the list state offers
+/// append/prepend/grow_last only, so a rebuild is how the middle
+/// of the list stays honest.
+fn rebuild_list(s: TerrariumApp, mut c: ChatState) {
+    let was_bottom = oxide.msglist.State.at_bottom(c.list)
+    let off = oxide.msglist.State.offset(c.list)
+    let fresh = oxide.msglist.State.new(c.list_view_h)
+    oxide.msglist.State.append(mut fresh, heights_of(s, c))
+    if was_bottom {
+        oxide.msglist.State.jump_to_latest(mut fresh)
+    } else {
+        let cur = oxide.msglist.State.offset(fresh)
+        let _ = oxide.msglist.State.scroll_by(mut fresh, off - cur)
+    }
+    c.list = fresh
+}
+
+fn append_row(s: TerrariumApp, mut c: ChatState, move row: ChatRow) {
+    let h = row_h(s, row)
+    c.rows.push(move row)
+    oxide.msglist.State.append(mut c.list, [h])
+}
+
+fn set_row_h(s: TerrariumApp, mut c: ChatState, ix: u64) {
+    if ix >= c.rows.len() { return }
+    if ix == c.rows.len() - 1u64 {
+        let h = row_h(s, c.rows[ix])
+        oxide.msglist.State.grow_last(mut c.list, h)
+    } else {
+        rebuild_list(s, mut c)
+    }
+}
+
+fn remove_row(s: TerrariumApp, mut c: ChatState, ix: u64) {
+    if ix >= c.rows.len() { return }
+    let _ = c.rows.remove(ix) catch { std.NotFound { .. } => return }
+    // Any track pointing at or past the removed row shifts.
+    rebuild_list(s, mut c)
+}
+
+// ---- Announcements and the status line ----
+
+fn announce(mut s: TerrariumApp, move text: str) {
+    s.pending_announce.push(move text)
+}
+
+fn status_words(st: oxide.statusline.State) -> str {
+    match st {
+        .Reconnecting => oxide.statusline.RECONNECTING,
+        .ConnectionLost => oxide.statusline.CONNECTION_LOST,
+        .Error { text, .. } => text.clone(),
+    }
+}
+
+fn status_same(a: Option<oxide.statusline.State>, b: Option<oxide.statusline.State>) -> bool {
+    match (a, b) {
+        (.None, .None) => true,
+        (.Some(.Reconnecting), .Some(.Reconnecting)) => true,
+        (.Some(.ConnectionLost), .Some(.ConnectionLost)) => true,
+        (.Some(.Error { text: t1, send_again: s1 }), .Some(.Error { text: t2, send_again: s2 })) => t1 == t2 && s1 == s2,
+        _ => false,
+    }
+}
+
+/// Set the chat's status line, announcing the new state's words
+/// once at the moment of the change (section 35), never per
+/// redraw.
+fn set_status(mut s: TerrariumApp, mut c: ChatState, move next: Option<oxide.statusline.State>) {
+    if status_same(c.status, next) { return }
+    let words: Option<str> = match next {
+        .Some(st) => .Some(status_words(st)),
+        .None => .None,
+    }
+    c.status = next
+    if words is .Some(w) {
+        announce(mut s, move w)
+    }
+}
+
+/// Whether the status line currently shows a connection state
+/// (the stream owns those; error lines are not its to clear).
+fn status_is_connection(c: ChatState) -> bool {
+    match c.status {
+        .Some(.Reconnecting) | .Some(.ConnectionLost) => true,
+        _ => false,
+    }
+}
+
+// ---- Opening and closing ----
+
+/// Open an agent's chat: a fresh ChatState, the newest history
+/// page in flight, and — when the app already knows a live run
+/// for this agent — a stream reattach from sequence zero, so the
+/// run's rows are rebuilt by replay into the fresh screen (the
+/// durable cursor resumes across process restarts in M2, where
+/// the session cache lands; within a session the rows are the
+/// state a replay rebuilds, so the cursor restarts with them).
+fn open_chat(mut s: TerrariumApp, agent_id: str, name: str) {
+    let view_h = chat_list_view_h(s)
+    let c = ChatState.new(agent_id, name, view_h)
+    c.history_busy = true
+    s.chat = .Some(move c)
+    let _ = s.client.list_messages(agent_id, .None)
+    let .Some(i) = track_for_agent(s, agent_id) else { return }
+    if run_live(s, s.runs[i].run_id.clone()) {
+        let rid = s.runs[i].run_id.clone()
+        // The old screen's rows are gone with it; the replay
+        // rebuilds them in the fresh screen.
+        s.runs[i].activity_row = .None
+        s.runs[i].reply_row = .None
+        cursor_set(mut s, rid, agent_id, 0u64)
+        s.stream_kill = true
+        s.stream_next_at_ns = 0u64
+    }
+}
+
+/// The chat list's viewport height from the window and the chrome
+/// the draw declares: the fixed header, the status line while it
+/// shows, the maintenance line while it shows, and the composer's
+/// grown height. Kept current by `sync_chat_view` on every update.
+fn chat_list_view_h(s: TerrariumApp) -> f32 {
+    let t = s.theme
+    let status_h = match s.chat {
+        .Some(c) => match c.status {
+            .Some(st) => oxide.statusline.resolve(t, st).min_h,
+            .None => 0.0,
+        },
+        .None => 0.0,
+    }
+    let maint_h = match s.chat {
+        .Some(c) => if c.maintenance { t.secondary.size_pt * t.secondary.line_height } else { 0.0 },
+        .None => 0.0,
+    }
+    let growth = match s.chat {
+        .Some(c) => oxide.composer.resolve_growth(t, c.draft_lines, c.draft_caret_line).height,
+        .None => oxide.composer.resolve_growth(t, 1u64, 0u64).height,
+    }
+    let h = s.view_h - 56.0 - status_h - maint_h - growth - 3.0 * t.space_md
+    if h < 120.0 { 120.0 } else { h }
+}
+
+fn sync_chat_view(mut s: TerrariumApp) {
+    let .Some(c) = std.mem.replace(mut s.chat, .None) else { return }
+    let want = chat_list_view_h(s)
+    if want - c.list_view_h > 1.0 || c.list_view_h - want > 1.0 {
+        c.list_view_h = want
+        oxide.msglist.State.resize_view(mut c.list, want)
+    }
+    s.chat = .Some(move c)
+}
+
+/// Take the open chat out of the app when it belongs to
+/// `agent_id`; the caller puts it back. None when no chat is open
+/// for that agent.
+fn take_chat(mut s: TerrariumApp, agent_id: str) -> Option<ChatState> {
+    let .Some(c) = std.mem.replace(mut s.chat, .None) else { return .None }
+    if c.agent_id == agent_id {
+        .Some(move c)
+    } else {
+        s.chat = .Some(move c)
+        .None
+    }
+}
+
+// ---- History ----
+
+fn row_of_message(m: MessageData) -> ChatRow {
+    if m.sender == "user" {
+        ChatRow.User { id: m.id.clone(), text: m.text.clone(), mark: .Sent }
+    } else {
+        ChatRow.Agent { id: m.id.clone(), text: m.text.clone() }
+    }
+}
+
+fn page_has(rows: Vec<ChatRow>, id: str) -> bool {
+    for row in rows {
+        match row {
+            .User { id: rid, .. } | .Agent { id: rid, .. } => if rid == id { return true },
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Rebuild the chat's rows from a history page: the page's
+/// messages in order, then the local state history cannot know
+/// about yet — user rows whose sends are still unresolved, and
+/// the streamed rows of runs (other than the one being
+/// reconciled) that are still live. Track row indices are fixed
+/// to the new layout. This is the refetch path's reconcile, and
+/// the manual refresh's.
+fn rebuild_from_page(mut s: TerrariumApp, mut c: ChatState, page: MessagesPage, reconciled_run: str) {
+    // Snapshot the live streamed rows worth keeping, by run.
+    let keep_activity: Vec<(str, Vec<oxide.activity.Line>, bool)> = []
+    let keep_reply: Vec<(str, str, bool)> = []
+    for i in 0..s.runs.len() {
+        let tr = s.runs[i]
+        if tr.run_id == reconciled_run { continue }
+        if !(tr.phase is .Live || tr.phase is .Stopping || tr.phase is .Queued) { continue }
+        if tr.activity_row is .Some(ix) && ix < c.rows.len() {
+            if c.rows[ix] is .Activity { lines, expanded } {
+                keep_activity.push((tr.run_id.clone(), lines.clone(), expanded))
+            }
+        }
+        if tr.reply_row is .Some(ix) && ix < c.rows.len() {
+            if c.rows[ix] is .Reply { text, live } {
+                keep_reply.push((tr.run_id.clone(), text.clone(), live))
+            }
+        }
+    }
+    let pending_local: Vec<ChatRow> = []
+    for row in c.rows {
+        if row is .User { mark, .. } && !(mark is .Sent) {
+            pending_local.push(row.clone())
+        }
+    }
+    let rows: Vec<ChatRow> = []
+    for m in page.messages {
+        rows.push(row_of_message(m))
+    }
+    // Detach every track's row indices; kept rows re-attach below.
+    for i in 0..s.runs.len() {
+        s.runs[i].activity_row = .None
+        s.runs[i].reply_row = .None
+    }
+    for (rid, lines, expanded) in move keep_activity {
+        let ix = rows.len()
+        rows.push(ChatRow.Activity { lines, expanded })
+        if track_idx(s, rid) is .Some(ti) { s.runs[ti].activity_row = .Some(ix) }
+    }
+    for (rid, text, live) in move keep_reply {
+        let ix = rows.len()
+        rows.push(ChatRow.Reply { text, live })
+        if track_idx(s, rid) is .Some(ti) { s.runs[ti].reply_row = .Some(ix) }
+    }
+    for row in move pending_local {
+        rows.push(move row)
+    }
+    c.rows = rows
+    rebuild_list(s, mut c)
+    c.history_cursor = page.next_cursor.clone()
+    c.history_loaded = true
+}
+
+/// Handle a successful history read for the open chat. Which of
+/// the page's jobs it does — first load, older page, run-end
+/// verify, refetch reconcile, plain refresh — is read from the
+/// chat's own in-flight markers, set when the fetch was issued.
+fn chat_on_messages_ok(mut s: TerrariumApp, req: Request, page: MessagesPage) {
+    let .Some(c) = take_chat(mut s, req.agent_id) else { return }
+    c.history_busy = false
+    c.history_error = .None
+    // A successful read clears the maintenance state (the
+    // contract's rule), here and on the list screen alike.
+    c.maintenance = false
+    let escalate: Option<str> = .None
+    if c.refetch_run is .Some(rid0) {
+        // The refetch path's page: replace the locally assembled
+        // state with what the server has.
+        let rid = rid0.clone()
+        rebuild_from_page(mut s, mut c, page, rid)
+        c.refetch_run = .None
+    } else if c.verify_run is .Some(rid0) {
+        let rid = rid0.clone()
+        // Run-end verification: the final message must be in this
+        // page. When it is, the streamed reply becomes the settled
+        // history row (the server's text wins); when it is not,
+        // the refetch path runs instead.
+        let fid = c.verify_final_id.clone()
+        let found: Option<MessageData> = .None
+        for m in page.messages {
+            if m.id == fid { found = .Some(m.clone()) }
+        }
+        c.verify_run = .None
+        c.verify_final_id = ""
+        match found {
+            .Some(m) => {
+                if track_idx(s, rid) is .Some(ti) {
+                    if s.runs[ti].reply_row is .Some(ix) && ix < c.rows.len() {
+                        c.rows[ix] = row_of_message(m)
+                        s.runs[ti].reply_row = .None
+                        rebuild_list(s, mut c)
+                    }
+                }
+            }
+            .None => escalate = .Some(rid),
+        }
+    } else if req.cursor is .Some(_) {
+        // An older page: prepend the messages not already shown,
+        // deduped by id.
+        let fresh: Vec<ChatRow> = []
+        for m in page.messages {
+            let row = row_of_message(m)
+            if !page_has(c.rows, m.id) { fresh.push(row) }
+        }
+        if !fresh.is_empty() {
+            let hs: Vec<f32> = []
+            for row in fresh { hs.push(row_h(s, row)) }
+            let merged: Vec<ChatRow> = []
+            for row in move fresh { merged.push(move row) }
+            for row in move std.mem.take(mut c.rows) { merged.push(move row) }
+            c.rows = merged
+            // Track indices shift by the number of rows prepended.
+            let shift = hs.len()
+            for i in 0..s.runs.len() {
+                if s.runs[i].activity_row is .Some(ix) { s.runs[i].activity_row = .Some(ix + shift) }
+                if s.runs[i].reply_row is .Some(ix) { s.runs[i].reply_row = .Some(ix + shift) }
+            }
+            oxide.msglist.State.prepend(mut c.list, hs)
+        }
+        c.history_cursor = page.next_cursor.clone()
+    } else if !c.history_loaded {
+        // The first page on open.
+        let rows: Vec<ChatRow> = []
+        for m in page.messages { rows.push(row_of_message(m)) }
+        c.rows = rows
+        rebuild_list(s, mut c)
+        c.history_cursor = page.next_cursor.clone()
+        c.history_loaded = true
+    } else {
+        // A plain refresh (a send conflict's refetch of the newest
+        // page, or the history retry after the first load failed):
+        // rebuild like the refetch path, reconciling no run.
+        rebuild_from_page(mut s, mut c, page, "")
+    }
+    s.chat = .Some(move c)
+    if escalate is .Some(rid) {
+        start_refetch(mut s, rid)
+    }
+}
+
+fn chat_on_messages_err(mut s: TerrariumApp, req: Request, code: str, line: str) {
+    let .Some(c) = take_chat(mut s, req.agent_id) else { return }
+    c.history_busy = false
+    if code == "not_found" {
+        // The agent itself is gone: the plain line, then home.
+        c.gone = true
+        c.refetch_run = .None
+    } else if code == "maintenance" {
+        c.maintenance = true
+        c.maintenance_line = line.clone()
+    } else {
+        if c.refetch_run is .Some(_) { c.refetch_run = .None }
+        if c.verify_run is .Some(_) {
+            // A verify that cannot complete leaves the streamed
+            // reply standing as the local copy; nothing is guessed.
+            c.verify_run = .None
+            c.verify_final_id = ""
+        }
+        c.history_error = .Some(line.clone())
+    }
+    s.chat = .Some(move c)
+}
+
+// ---- Sending and stopping (update-side) ----
+
+/// The composer's run state for the open chat: stopping wins,
+/// then a live run, then idle. A queued run is not active yet.
+fn chat_run_state(s: TerrariumApp, c: ChatState) -> oxide.composer.RunState {
+    let live = false
+    for tr in s.runs {
+        if tr.agent_id != c.agent_id { continue }
+        if tr.phase is .Stopping { return .Stopping }
+        if tr.phase is .Live { live = true }
+    }
+    if live { .Running } else { .Idle }
+}
+
+/// Send the draft: append the user message locally at once with
+/// its freshly drawn idempotency key, clear the draft, and POST
+/// through the client seam. The key is drawn once, here; the
+/// request the client requeues on a retry is this same request,
+/// and a manual retry reissues with the key the row still holds.
+fn chat_send(mut s: TerrariumApp) {
+    let .Some(c) = std.mem.replace(mut s.chat, .None) else { return }
+    if c.maintenance || c.gone {
+        s.chat = .Some(move c)
+        return
+    }
+    let text = c.draft.clone()
+    if text.is_empty() {
+        s.chat = .Some(move c)
+        return
+    }
+    let key = s.client.next_key()
+    append_row(s, mut c, ChatRow.User { id: key.clone(), text: text.clone(), mark: .Sending })
+    c.draft = ""
+    c.draft_sel = ui.doc.Selection { anchor: 0u64, caret: 0u64 }
+    c.draft_rev += 1u64
+    c.draft_lines = 1u64
+    c.draft_caret_line = 0u64
+    let agent_id = c.agent_id.clone()
+    s.chat = .Some(move c)
+    let _ = s.client.send_message(agent_id, text, key)
+}
+
+/// Tap-to-retry on a failed or waiting row: reissue the send with
+/// the row's own key and text, unchanged.
+fn chat_retry_send(mut s: TerrariumApp, key: str) {
+    let .Some(c) = std.mem.replace(mut s.chat, .None) else { return }
+    let agent_id = c.agent_id.clone()
+    let hit: Option<(u64, str, str)> = .None
+    for i in 0..c.rows.len() {
+        if c.rows[i] is .User { id, text, mark } && id == key && mark_retryable(mark) {
+            hit = .Some((i, id.clone(), text.clone()))
+        }
+    }
+    if hit is .Some((ix, rid, rtext)) {
+        c.rows[ix] = ChatRow.User { id: rid, text: rtext.clone(), mark: .Sending }
+        set_row_h(s, mut c, ix)
+        s.chat = .Some(move c)
+        let _ = s.client.send_message(agent_id, rtext, key)
+        return
+    }
+    s.chat = .Some(move c)
+}
+
+/// Stop the open chat's live run. The run's state settles from
+/// the stream or the refetch path, not from the stop response.
+fn chat_stop(mut s: TerrariumApp) {
+    let .Some(c) = s.chat else { return }
+    let agent_id = c.agent_id.clone()
+    let .Some(i) = track_for_agent(s, agent_id) else { return }
+    if !(s.runs[i].phase is .Live) { return }
+    let rid = s.runs[i].run_id.clone()
+    s.runs[i].phase = .Stopping
+    let _ = s.client.stop_run(rid)
+}
+
+// ---- Send and stop responses ----
+
+fn find_user_row(c: ChatState, key: str) -> Option<u64> {
+    for i in 0..c.rows.len() {
+        if c.rows[i] is .User { id, .. } && id == key { return .Some(i) }
+    }
+    .None
+}
+
+fn chat_on_send_ok(mut s: TerrariumApp, req: Request, ok: SendOk) {
+    // Flags ride every run-start response; the app's stored copy
+    // follows the newest one it has seen.
+    s.flags = ok.flags.clone()
+    // The run track: a retried send returns the original run, so
+    // an existing track is updated, never duplicated.
+    let phase = if ok.status == "queued" { RunPhase.Queued } else { RunPhase.Live }
+    match track_idx(s, ok.run_id) {
+        .Some(ti) => {
+            // Only a queued track advances on a (re-)accept; a
+            // live or closed track already knows its state.
+            if s.runs[ti].phase is .Queued { s.runs[ti].phase = phase }
+        }
+        .None => {
+            s.runs.push(RunTrack { run_id: ok.run_id.clone(), agent_id: req.agent_id.clone(), phase })
+            cursor_set(mut s, ok.run_id, req.agent_id, 0u64)
+        }
+    }
+    let .Some(c) = take_chat(mut s, req.agent_id) else { return }
+    if find_user_row(c, req.client_key) is .Some(ix) {
+        if c.rows[ix] is .User { id, text, .. } {
+            let oid = id.clone()
+            let otext = text.clone()
+            let mark = match ok.status {
+                "queued" => SendMark.Queued { position: ok.queue_position ?? 0u64 },
+                _ => SendMark.Sent,
+            }
+            c.rows[ix] = ChatRow.User { id: oid, text: otext, mark }
+            set_row_h(s, mut c, ix)
+        }
+    }
+    s.chat = .Some(move c)
+}
+
+fn chat_on_send_err(mut s: TerrariumApp, req: Request, code: str, line: str) {
+    let .Some(c) = take_chat(mut s, req.agent_id) else { return }
+    let ix = find_user_row(c, req.client_key)
+    if code == "not_found" {
+        c.gone = true
+    } else if code == "maintenance" {
+        // The message becomes an unsent row, kept exactly as
+        // composed; the composer gates while maintenance stands.
+        c.maintenance = true
+        c.maintenance_line = line.clone()
+        if ix is .Some(i) {
+            if c.rows[i] is .User { id, text, .. } {
+                let oid = id.clone()
+                let otext = text.clone()
+                c.rows[i] = ChatRow.User { id: oid, text: otext, mark: .Waiting }
+                set_row_h(s, mut c, i)
+            }
+        }
+    } else if code == "conflict" {
+        // The key was already used with a different body — which
+        // this client never does, so the row is failed plainly and
+        // the newest page is refetched so the original message is
+        // what the user sees (the contract's rule).
+        if ix is .Some(i) {
+            if c.rows[i] is .User { id, text, .. } {
+                let oid = id.clone()
+                let otext = text.clone()
+                c.rows[i] = ChatRow.User { id: oid, text: otext, mark: .Failed { retryable: false } }
+                set_row_h(s, mut c, i)
+            }
+        }
+        c.history_busy = true
+        let agent_id = c.agent_id.clone()
+        s.chat = .Some(move c)
+        let _ = s.client.list_messages(agent_id, .None)
+        return
+    } else {
+        if ix is .Some(i) {
+            if c.rows[i] is .User { id, text, .. } {
+                let oid = id.clone()
+                let otext = text.clone()
+                let retryable = code == "unavailable" || code == "internal"
+                c.rows[i] = ChatRow.User { id: oid, text: otext, mark: .Failed { retryable } }
+                set_row_h(s, mut c, i)
+            }
+        }
+        if code == "forbidden" || code == "invalid" {
+            set_status(mut s, mut c, .Some(oxide.statusline.State.Error { text: line.clone(), send_again: false }))
+        }
+    }
+    s.chat = .Some(move c)
+}
+
+fn chat_on_stop_ok(mut s: TerrariumApp, req: Request, info: RunInfo) {
+    let .Some(ti) = track_idx(s, req.run_id) else { return }
+    let finished = info.status == "completed" || info.status == "failed" || info.status == "stopped" || info.status == "interrupted"
+    if info.status == "stopping" {
+        s.runs[ti].phase = .Stopping
+    }
+    if finished {
+        // The state settles from the stream when the stream is
+        // open for this run; otherwise a run read settles it.
+        let streaming = s.stream.open && match s.stream.cursor {
+            .Some(cur) => cur.run_id == req.run_id,
+            .None => false,
+        }
+        if !streaming && !s.runs[ti].get_run_in_flight {
+            s.runs[ti].get_run_in_flight = true
+            let agent_id = s.runs[ti].agent_id.clone()
+            if take_chat(mut s, agent_id) is .Some(c) {
+                c.stop_settle = .Some(req.run_id.clone())
+                s.chat = .Some(move c)
+            }
+            let _ = s.client.get_run(req.run_id)
+        }
+    }
+}
+
+fn chat_on_stop_err(mut s: TerrariumApp, req: Request, code: str, line: str) {
+    let _ = code
+    let _ = line
+    let .Some(ti) = track_idx(s, req.run_id) else { return }
+    // The stop did not land: the run is still live, the button
+    // returns to its Stop form, and the settled line shows.
+    if s.runs[ti].phase is .Stopping {
+        s.runs[ti].phase = .Live
+    }
+    let agent_id = s.runs[ti].agent_id.clone()
+    let .Some(c) = take_chat(mut s, agent_id) else { return }
+    set_status(mut s, mut c, .Some(oxide.statusline.State.Error { text: STOP_FAILED_LINE, send_again: false }))
+    s.chat = .Some(move c)
+}
+
+// ---- The refetch path and the run read ----
+
+/// Start the contract's fixed refetch path for a run: close the
+/// stream, read the run's status, then read the session history
+/// and reconcile (the page half lands in chat_on_messages_ok).
+fn start_refetch(mut s: TerrariumApp, run_id: str) {
+    s.stream_kill = true
+    let .Some(ti) = track_idx(s, run_id) else { return }
+    if s.runs[ti].phase is .Closed || s.runs[ti].phase is .Gone { return }
+    if s.runs[ti].get_run_in_flight { return }
+    s.runs[ti].get_run_in_flight = true
+    let agent_id = s.runs[ti].agent_id.clone()
+    if take_chat(mut s, agent_id) is .Some(c) {
+        if c.refetch_run is .None {
+            c.refetch_run = .Some(run_id.clone())
+        }
+        s.chat = .Some(move c)
+    }
+    let _ = s.client.get_run(run_id)
+}
+
+/// A run the harness no longer has: drop its cursor and its
+/// streamed rows, and let the history read that follows (or the
+/// next open) say whether the agent itself is gone too.
+fn run_gone(mut s: TerrariumApp, run_id: str) {
+    let .Some(ti) = track_idx(s, run_id) else { return }
+    s.runs[ti].phase = .Gone
+    s.runs[ti].get_run_in_flight = false
+    cursor_drop(mut s, run_id)
+    let agent_id = s.runs[ti].agent_id.clone()
+    let .Some(c) = take_chat(mut s, agent_id) else { return }
+    if c.refetch_run is .Some(r) && r == run_id { c.refetch_run = .None }
+    // Remove the run's streamed rows from the bottom up so the
+    // indices of the others stay valid while removing.
+    let idxs: Vec<u64> = []
+    if s.runs[ti].activity_row is .Some(ix) { idxs.push(ix) }
+    if s.runs[ti].reply_row is .Some(ix) { idxs.push(ix) }
+    // Remove the larger index first.
+    if idxs.len() == 2u64 && idxs[0] < idxs[1] {
+        let tmp = idxs[0]
+        idxs[0] = idxs[1]
+        idxs[1] = tmp
+    }
+    for ix in idxs {
+        if ix < c.rows.len() {
+            match try c.rows.remove(ix) {
+                .Ok(_) => {}
+                .Err(_) => {}
+            }
+        }
+    }
+    s.runs[ti].activity_row = .None
+    s.runs[ti].reply_row = .None
+    rebuild_list(s, mut c)
+    s.chat = .Some(move c)
+}
+
+fn chat_on_run_ok(mut s: TerrariumApp, req: Request, info: RunInfo) {
+    let .Some(ti) = track_idx(s, req.run_id) else { return }
+    s.runs[ti].get_run_in_flight = false
+    let finished = info.status == "completed" || info.status == "failed" || info.status == "stopped" || info.status == "interrupted"
+    if finished {
+        s.runs[ti].phase = .Closed
+        if info.final_message_id is .Some(fid) {
+            s.runs[ti].final_message_id = .Some(fid.clone())
+        }
+        cursor_drop(mut s, req.run_id)
+    } else if info.status == "queued" {
+        if !(s.runs[ti].phase is .Closed) { s.runs[ti].phase = .Queued }
+    } else if info.status == "stopping" {
+        s.runs[ti].phase = .Stopping
+    } else if info.status == "running" {
+        s.runs[ti].phase = .Live
+    }
+    // The page half: a refetch in flight always continues to the
+    // history read; a stop-settle or a run that finished while the
+    // stream was down reconciles through the same page.
+    let agent_id = s.runs[ti].agent_id.clone()
+    let .Some(c) = take_chat(mut s, agent_id) else { return }
+    let wants_page = c.refetch_run is .Some(r) && r == req.run_id
+        || (finished && c.stop_settle is .Some(r) && r == req.run_id)
+        || (finished && run_live(s, req.run_id) == false && s.runs[ti].reply_row is .Some(_))
+    if finished && c.stop_settle is .Some(r) && r == req.run_id {
+        c.stop_settle = .None
+        c.refetch_run = .Some(req.run_id.clone())
+    }
+    if wants_page && !c.history_busy {
+        c.history_busy = true
+        let aid = c.agent_id.clone()
+        s.chat = .Some(move c)
+        let _ = s.client.list_messages(aid, .None)
+        return
+    }
+    s.chat = .Some(move c)
+}
+
+fn chat_on_run_err(mut s: TerrariumApp, req: Request, code: str, line: str) {
+    let .Some(ti) = track_idx(s, req.run_id) else { return }
+    s.runs[ti].get_run_in_flight = false
+    if code == "not_found" {
+        run_gone(mut s, req.run_id)
+        return
+    }
+    // The refetch cannot proceed: leave the local state standing
+    // (nothing is guessed) and surface the failure on the status
+    // line when the chat is the one on screen.
+    let agent_id = s.runs[ti].agent_id.clone()
+    let .Some(c) = take_chat(mut s, agent_id) else { return }
+    if c.refetch_run is .Some(r) && r == req.run_id {
+        c.refetch_run = .None
+        set_status(mut s, mut c, .Some(oxide.statusline.State.Error { text: line.clone(), send_again: false }))
+    }
+    if c.stop_settle is .Some(r) && r == req.run_id {
+        c.stop_settle = .None
+    }
+    s.chat = .Some(move c)
+}
+
+// ---- The stream state machine ----
+
+/// Ensure the run has its row pair in the open chat: the activity
+/// block first, then the reply row, appended together when the
+/// run starts so their order is settled before either has
+/// content. The block draws nothing (and is declared at zero
+/// height) until its first line lands.
+fn ensure_run_rows(mut s: TerrariumApp, mut c: ChatState, ti: u64) {
+    if s.runs[ti].reply_row is .Some(_) { return }
+    let a_ix = c.rows.len()
+    append_row(s, mut c, ChatRow.Activity { lines: [], expanded: false })
+    let r_ix = c.rows.len()
+    append_row(s, mut c, ChatRow.Reply { text: "", live: true })
+    s.runs[ti].activity_row = .Some(a_ix)
+    s.runs[ti].reply_row = .Some(r_ix)
+}
+
+/// Apply one stream event to the app state. This is the seam the
+/// pump feeds and tests drive with scripted events; the transport
+/// (stream_io.blood) knows nothing of what happens here.
+pub fn TerrariumApp.apply_stream_event(mut s: TerrariumApp, run_id: str, ev: RawStreamEvent) {
+    let .Some(ti) = track_idx(s, run_id) else { return }
+    let phase = s.runs[ti].phase
+    if phase is .Closed || phase is .Gone { return }
+    let seq: Option<u64> = try std.text.parse_u64(ev.id)
+    let .Some(seq) = seq else {
+        // An event with no usable sequence cannot be ordered:
+        // the refetch path, never a guess.
+        start_refetch(mut s, run_id)
+        return
+    }
+    let .Some(kind) = stream_event_kind(ev.name) else {
+        s.logged.push(std.text.concat("unknown stream event: ", ev.name))
+        start_refetch(mut s, run_id)
+        return
+    }
+    let .Some(data) = parse_stream_data(kind, ev.data) else {
+        // Event data that does not decode: refetch, never guess.
+        start_refetch(mut s, run_id)
+        return
+    }
+    match seq_decision(cursor_applied(s, run_id), seq) {
+        .Duplicate => return,
+        .Gap => {
+            // A gap closes the stream and reconnects with
+            // Last-Event-ID at the cursor; a replay that still
+            // starts above the cursor takes the refetch path.
+            if s.stream_gap_strikes >= 1u64 {
+                start_refetch(mut s, run_id)
+            } else {
+                s.stream_gap_strikes = 1u64
+                s.stream_kill = true
+                s.stream_next_at_ns = 0u64
+            }
+            return
+        }
+        .Apply => {}
+    }
+    s.stream_gap_strikes = 0u64
+    // The cursor advances in the same write that applies the
+    // event, and the working copy follows it.
+    let agent_id = s.runs[ti].agent_id.clone()
+    cursor_set(mut s, run_id.clone(), agent_id.clone(), seq)
+    if s.stream.cursor is .Some(cur) && cur.run_id == run_id {
+        s.stream.cursor = .Some(StreamCursor {
+            run_id: run_id.clone(),
+            agent_id: agent_id.clone(),
+            account_id: s.account_id.clone(),
+            applied: seq,
+        })
+    }
+    s.stream.last_heard_s = s.now_s
+    match kind {
+        .RunStarted => {
+            s.runs[ti].phase = .Live
+            let .Some(c) = take_chat(mut s, agent_id) else { return }
+            ensure_run_rows(mut s, mut c, ti)
+            s.chat = .Some(move c)
+            if seq == 1u64 {
+                announce(mut s, std.text.concat(agent_name(s, agent_id), " is working."))
+            }
+        }
+        .TextDelta => {
+            let .Some(c) = take_chat(mut s, agent_id.clone()) else { return }
+            ensure_run_rows(mut s, mut c, ti)
+            if s.runs[ti].reply_row is .Some(ix) && ix < c.rows.len() {
+                if c.rows[ix] is .Reply { text, live } {
+                    let grown = std.text.concat(text, data.text)
+                    c.rows[ix] = ChatRow.Reply { text: grown, live }
+                    set_row_h(s, mut c, ix)
+                }
+            }
+            s.chat = .Some(move c)
+        }
+        .Activity => {
+            let .Some(c) = take_chat(mut s, agent_id.clone()) else { return }
+            ensure_run_rows(mut s, mut c, ti)
+            if s.runs[ti].activity_row is .Some(ix) && ix < c.rows.len() {
+                if c.rows[ix] is .Activity { lines, expanded } {
+                    let owned = lines.clone()
+                    owned.push(oxide.activity.Line { text: data.line.clone(), failed: false, detail: .None })
+                    c.rows[ix] = ChatRow.Activity { lines: owned, expanded }
+                    set_row_h(s, mut c, ix)
+                }
+            }
+            s.chat = .Some(move c)
+        }
+        .RunFinished => finish_run(mut s, run_id, ti, .Finished, data),
+        .RunFailed => finish_run(mut s, run_id, ti, .Failed, data),
+        .RunStopped => finish_run(mut s, run_id, ti, .Stopped, data),
+    }
+}
+
+fn agent_name(s: TerrariumApp, agent_id: str) -> str {
+    if s.chat is .Some(c) && c.agent_id == agent_id {
+        return c.name.clone()
+    }
+    for a in s.agents {
+        if a.id == agent_id { return a.name.clone() }
+    }
+    "The agent"
+}
+
+@derive(Copy, Eq, Show)
+enum RunEnd {
+    Finished
+    Failed
+    Stopped
+}
+
+/// A run's terminal event: the reply stops growing, the run
+/// closes, the cursor is deleted, and — for a finish — the final
+/// message state lands from the refetch path's little sibling:
+/// a newest-page fetch that must contain the final message
+/// (chat_on_messages_ok escalates to the full refetch when it
+/// does not).
+fn finish_run(mut s: TerrariumApp, run_id: str, ti: u64, end: RunEnd, data: StreamEventData) {
+    s.runs[ti].phase = .Closed
+    cursor_drop(mut s, run_id)
+    s.stream_kill = true
+    let agent_id = s.runs[ti].agent_id.clone()
+    let name = agent_name(s, agent_id)
+    let .Some(c) = take_chat(mut s, agent_id) else { return }
+    // The reply row settles: no longer live, and removed when the
+    // run produced no text at all.
+    if s.runs[ti].reply_row is .Some(ix) && ix < c.rows.len() {
+        if c.rows[ix] is .Reply { text, .. } {
+            let otext = text.clone()
+            if otext.is_empty() {
+                remove_row(s, mut c, ix)
+                // The activity row precedes the reply row; its
+                // index is unchanged by a removal after it.
+                s.runs[ti].reply_row = .None
+            } else {
+                c.rows[ix] = ChatRow.Reply { text: otext, live: false }
+                set_row_h(s, mut c, ix)
+            }
+        }
+    }
+    // An activity block that never got a line goes away too.
+    if s.runs[ti].activity_row is .Some(ix) && ix < c.rows.len() {
+        if c.rows[ix] is .Activity { lines, .. } && lines.is_empty() {
+            remove_row(s, mut c, ix)
+            s.runs[ti].activity_row = .None
+        }
+    }
+    match end {
+        .Finished => {
+            announce(mut s, std.text.concat(name, " finished."))
+            if !data.final_message_id.is_empty() {
+                s.runs[ti].final_message_id = .Some(data.final_message_id.clone())
+                c.verify_run = .Some(run_id.clone())
+                c.verify_final_id = data.final_message_id.clone()
+                c.history_busy = true
+                let aid = c.agent_id.clone()
+                s.chat = .Some(move c)
+                let _ = s.client.list_messages(aid, .None)
+                return
+            }
+        }
+        .Failed => {
+            let line = if data.message.is_empty() { PROTOCOL_LINE } else { data.message.clone() }
+            append_row(s, mut c, ChatRow.Note { stopped: false, text: line.clone() })
+            set_status(mut s, mut c, .Some(oxide.statusline.State.Error { text: line, send_again: true }))
+        }
+        .Stopped => {
+            append_row(s, mut c, ChatRow.Note { stopped: true, text: STOPPED_LINE })
+            announce(mut s, STOPPED_LINE.clone())
+        }
+    }
+    s.chat = .Some(move c)
+}
+
+// ---- The stream pump ----
+
+/// Schedule the next connection attempt after a failure: the
+/// ladder's next step, with the jitter section 11 allows applied
+/// at connect time (±25%, drawn from the key stream), and the
+/// status line following the ladder — "Reconnecting…" while the
+/// attempts are short, "Connection lost" once they are not.
+fn stream_failed(mut s: TerrariumApp, run_id: str) {
+    let base = backoff_s(s.stream.backoff_step)
+    s.stream.backoff_step += 1u64
+    let unit = s.client.rng.unit()
+    let wait_s = base.to_f64() * (0.75 + 0.5 * unit)
+    s.stream_next_at_ns = s.now_ns + (wait_s * 1_000_000_000.0).to_u64()
+    let .Some(ti) = track_idx(s, run_id) else { return }
+    let agent_id = s.runs[ti].agent_id.clone()
+    let .Some(c) = take_chat(mut s, agent_id) else { return }
+    let next = if s.stream.backoff_step >= 3u64 {
+        oxide.statusline.State.ConnectionLost
+    } else {
+        oxide.statusline.State.Reconnecting
+    }
+    set_status(mut s, mut c, .Some(next))
+    s.chat = .Some(move c)
+}
+
+/// Open the stream for `run_id` and handle the status it comes
+/// back with. Called by the pump when the wanted run has no open
+/// stream and the next attempt is due.
+fn open_stream(mut s: TerrariumApp, run_id: str) needs { StreamIo } {
+    let applied = cursor_applied(s, run_id)
+    let .Some(ti) = track_idx(s, run_id) else { return }
+    let agent_id = s.runs[ti].agent_id.clone()
+    s.stream.cursor = .Some(StreamCursor {
+        run_id: run_id.clone(),
+        agent_id: agent_id.clone(),
+        account_id: s.account_id.clone(),
+        applied,
+    })
+    let url = std.text.concat(std.text.concat(BASE_URL, "/runs/"), std.text.concat(run_id, "/events"))
+    let token = s.client.token ?? ""
+    let status = StreamIo.open(url, token, applied, run_id)
+    if status == 200u64 {
+        s.stream.open = true
+        s.stream_opened_s = s.now_s
+        s.stream.last_heard_s = s.now_s
+        // A connection state on the status line clears when the
+        // connection is back; error lines are not the stream's.
+        let .Some(c) = take_chat(mut s, agent_id) else { return }
+        if status_is_connection(c) {
+            set_status(mut s, mut c, .None)
+        }
+        s.chat = .Some(move c)
+    } else if status == 404u64 {
+        run_gone(mut s, run_id)
+    } else if status == 401u64 {
+        // The table's unauthorized rule, at connect: the session
+        // ends. The stream carries no error body to quote, so the
+        // sign-in screen gets the app's own plain words.
+        end_session(mut s, .Some("Log in again."))
+    } else {
+        stream_failed(mut s, run_id)
+    }
+}
+
+/// The stream half of the host loop's pump (app.blood's
+/// `pump_client` is the request half): reconcile the transport
+/// with the run the app wants followed, feed arrived events to
+/// `apply_stream_event`, and watch the silence rule. IO lives
+/// here and in the transport layer only; `update` never does IO.
+pub fn TerrariumApp.pump_stream(mut s: TerrariumApp) needs { StreamIo, std.sys.Clock } {
+    s.now_s = std.time.wall_ns() / 1_000_000_000i64
+    if s.stream_kill {
+        s.stream_kill = false
+        StreamIo.close()
+        s.stream.open = false
+    }
+    let want = desired_run(s)
+    let current = StreamIo.current()
+    let .Some(run_id) = want else {
+        if current is .Some(_) {
+            StreamIo.close()
+            s.stream.open = false
+        }
+        return
+    }
+    if current is .Some(tag) && tag != run_id {
+        StreamIo.close()
+        s.stream.open = false
+    }
+    let open_for_want = current is .Some(tag) && tag == run_id
+    if !open_for_want {
+        if s.now_ns < s.stream_next_at_ns { return }
+        open_stream(mut s, run_id)
+        return
+    }
+    if !s.stream.open { return }
+    let poll = StreamIo.poll()
+    if poll.heard {
+        s.stream.last_heard_s = s.now_s
+        // The stability reset: 30 seconds of stable connection
+        // returns the ladder to its first step.
+        if s.stream_opened_s > 0i64 && s.now_s - s.stream_opened_s >= STREAM_STABLE_S.to_i64() {
+            s.stream.backoff_step = 0u64
+        }
+    }
+    for ev in poll.events {
+        apply_stream_event(mut s, run_id, ev)
+    }
+    match poll.link {
+        .Ended | .Down => {
+            s.stream.open = false
+            // A clean end with the run still live is either the
+            // snapshot-style harness finishing a batch or a
+            // dropped connection: reconnect shortly and quietly —
+            // no ladder step, no status line. Failures take the
+            // ladder (below), and the silence rule catches a
+            // connection that stays open but stops speaking.
+            if run_live(s, run_id) {
+                s.stream_next_at_ns = s.now_ns + 1_000_000_000u64
+            }
+        }
+        .Failed => {
+            s.stream.open = false
+            if run_live(s, run_id) {
+                stream_failed(mut s, run_id)
+            }
+        }
+        .Open => {}
+    }
+    // Silence: an open stream with no event and no heartbeat for
+    // 45 seconds is a dead connection.
+    stream_watchdog(mut s)
+}
+
+/// The silence rule as a plain state method (the pump calls it
+/// after polling; tests drive it directly): an open stream that
+/// has heard nothing — no event, no heartbeat — for longer than
+/// `STREAM_SILENCE_S` is dead. The transport close is deferred to
+/// the pump through the kill flag, like every state-side close.
+pub fn TerrariumApp.stream_watchdog(mut s: TerrariumApp) {
+    if !s.stream.open { return }
+    if s.now_s - s.stream.last_heard_s <= STREAM_SILENCE_S.to_i64() { return }
+    s.stream.open = false
+    s.stream_kill = true
+    let .Some(run_id) = desired_run(s) else { return }
+    if run_live(s, run_id) {
+        stream_failed(mut s, run_id)
+    }
+}
+
+// ---- Draw ----
+
+fn composer_entry_id() -> ui.Id {
+    root_id().child("chat").child("composer").child("composer_field").child("composer_field_input")
+}
+
+fn draw_chat(s: TerrariumApp, mut v: ui.View<Msg>, t: oxide.theme.Theme) {
+    let .Some(c) = s.chat else { return }
+    let title_st = v.style(ui.Style { color: .Some(t.text), font: t.font(t.title), clip_children: true })
+    v.col("chat", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start, gap: t.space_md, pad: ui.Insets { left: t.space_lg, top: 0.0, right: t.space_lg, bottom: 0.0 } }) { mut v =>
+        v.row("chat_header", ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, align: .Center, justify: .Start, gap: t.space_sm }) { mut v =>
+            oxide.button.button(mut v, t, "chat_back", "Back", .None, .Secondary, true, Msg.Back)
+            v.text_box("chat_title", c.name.clone(), .Fill, .Hug, title_st)
+        }
+        if c.gone {
+            let gone_st = v.style(ui.Style { color: .Some(t.muted_text), font: t.font(t.body), clip_children: true })
+            v.text_box("chat_gone", GONE_LINE, .Fill, .Hug, gone_st)
+            return
+        }
+        if c.history_error is .Some(line) && c.rows.is_empty() {
+            let err_st = v.style(ui.Style { color: .Some(t.error), font: t.font(t.secondary), clip_children: true })
+            v.col("chat_error_box", ui.Box { w: .Fill, h: .Hug, align: .Start, justify: .Start, gap: t.space_sm }) { mut v =>
+                v.text_box("chat_error", line, .Fill, .Hug, err_st)
+                oxide.button.button(mut v, t, "chat_retry", "Retry", .None, .Secondary, true, Msg.RetryHistory)
+            }
+        } else if !c.history_loaded && c.rows.is_empty() {
+            let load_st = v.style(ui.Style { color: .Some(t.muted_text), font: t.font(t.body), clip_children: true })
+            v.text_box("chat_loading", "Loading…", .Fill, .Hug, load_st)
+        } else {
+            oxide.msglist.draw(mut v, t, "chat_list", c.list, |dy| Msg.ChatScroll(dy), Msg.ChatJumpLatest, |mut v, first, end| {
+                for ix in first..end {
+                    draw_chat_row(mut v, s, t, ix)
+                }
+            })
+        }
+        oxide.statusline.line(mut v, t, "chat_status", c.status, Msg.StatusAction)
+        if c.maintenance {
+            let m_st = v.style(ui.Style { color: .Some(t.muted_text), font: t.font(t.secondary), clip_children: true })
+            v.text_box("chat_maintenance", c.maintenance_line.clone(), .Fill, .Hug, m_st)
+        }
+        // The voice button's slot is wired with the composer's
+        // morph, in the Unavailable state: the speech host path
+        // is milestone M3, and until the host reports a recognizer
+        // the component draws nothing for it (its own contract).
+        oxide.composer.composer_multiline(
+            mut v, t, "composer", "Message",
+            c.draft.clone(), c.draft_sel, c.draft_rev, c.draft_lines, c.draft_caret_line,
+            chat_run_state(s, c), c.name.clone(), .Some(oxide.voicebutton.State.Unavailable),
+            Msg.SendMessage, Msg.StopRun, Msg.VoiceStart, Msg.VoiceStop,
+        )
+    }
+}
+
+/// Draw one conversation row at list index `ix`, by kind. Called
+/// by name from the message list's rows closure.
+fn draw_chat_row(mut v: ui.View<Msg>, s: TerrariumApp, t: oxide.theme.Theme, ix: u64) {
+    let .Some(c) = s.chat else { return }
+    if ix >= c.rows.len() { return }
+    match c.rows[ix] {
+        .User { id, text, mark } => draw_user_row(mut v, t, ix, id, text, mark),
+        .Agent { text, .. } => oxide.streamtext.row(mut v, t, ix, text, false),
+        .Reply { text, live } => oxide.streamtext.row(mut v, t, ix, text, live),
+        .Activity { lines, expanded } => {
+            if !lines.is_empty() {
+                oxide.activity.row(mut v, t, ix, lines, expanded, Msg.ToggleActivity(ix), |_| Msg.Noop)
+            }
+        }
+        .Note { stopped, text } => {
+            let kind = if stopped { oxide.msglist.Kind.StoppedLine } else { oxide.msglist.Kind.ErrorLine }
+            oxide.msglist.text_row(mut v, t, kind, ix, text)
+        }
+    }
+}
+
+/// A user message: its text at the user kind's paint, and its
+/// send state under it, in section 11's form: the state's words
+/// as plain text, with a separate "Retry now" button under them
+/// only when the send failed retryably.
+fn draw_user_row(mut v: ui.View<Msg>, t: oxide.theme.Theme, ix: u64, id: str, text: str, mark: SendMark) {
+    let p = oxide.msglist.row_paint(t, .User)
+    let has_label = !(mark is .Sent)
+    let text_st = v.style(ui.Style {
+        color: .Some(p.fg),
+        font: p.font,
+        pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: if has_label { 0.0 } else { oxide.msglist.resolve(t).gap } },
+        clip_children: true,
+    })
+    v.col_ix(ix, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.text_box("text", text, .Fill, .Hug, text_st)
+        match mark {
+            .Sent => {}
+            .Failed { retryable: true } => {
+                let label = mark_label(mark) ?? ""
+                let l_st = v.style(ui.Style { color: .Some(t.muted_text), font: t.font(t.caption), clip_children: true })
+                v.text_box("label", label, .Fill, .Hug, l_st)
+                oxide.button.button(mut v, t, "retry", "Retry now", .None, .Secondary, true, Msg.RetrySend(id.clone()))
+            }
+            _ => {
+                // Plain words, no control: a button that does
+                // nothing is not an option. The non-retryable
+                // "Not sent" row's Edit and Delete actions land
+                // with M2's outbox; the Waiting row's resend
+                // arrives with the same work.
+                let label = mark_label(mark) ?? ""
+                let l_st = v.style(ui.Style { color: .Some(t.muted_text), font: t.font(t.caption), clip_children: true })
+                v.text_box("label", label, .Fill, .Hug, l_st)
+            }
+        }
+    }
+}

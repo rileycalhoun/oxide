@@ -1,0 +1,453 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Stage A2 tests: the chat screen and the stream state machine,
+/// driven through the same seams the host loop uses — messages
+/// into `update`, scripted responses into `apply_response`, and
+/// scripted stream events into `apply_stream_event`. The boot and
+/// delivery helpers (boot, boot_signed_in, deliver, ok, err,
+/// settle) are app_tests.blood's; the row readers here only read
+/// state, so they take the runtime as it stands.
+namespace terrarium
+
+fn ev(seq: str, name: str, data: str) -> RawStreamEvent {
+    RawStreamEvent { name: name.clone(), data: data.clone(), id: seq.clone() }
+}
+
+/// Sign in, open Ada's chat, and land an empty history page.
+fn boot_chat() -> (oxide.app.Runtime<TerrariumApp, Msg>, oxide.test.Harness<Msg>) {
+    let (rt, h) = boot_signed_in()
+    let _ = h.dispatch(mut rt, Msg.OpenAgent { agent_id: "a1", name: "Ada" })
+    deliver(mut rt, .ListMessages, ok("{\"messages\":[]}"))
+    settle(mut h, mut rt)
+    (move rt, move h)
+}
+
+fn nrows(rt: oxide.app.Runtime<TerrariumApp, Msg>) -> u64 {
+    match rt.state.chat {
+        .Some(c) => c.rows.len(),
+        .None => 0u64,
+    }
+}
+
+/// (id, text, mark) of the user row at `ix`; empty when the row
+/// is not a user row.
+fn user_at(rt: oxide.app.Runtime<TerrariumApp, Msg>, ix: u64) -> (str, str, SendMark) {
+    match rt.state.chat {
+        .Some(c) => {
+            if ix < c.rows.len() {
+                match c.rows[ix] {
+                    .User { id, text, mark } => (id.clone(), text.clone(), mark),
+                    _ => ("", "", .Sent),
+                }
+            } else {
+                ("", "", .Sent)
+            }
+        }
+        .None => ("", "", .Sent),
+    }
+}
+
+/// (id, text) of the settled agent row at `ix`.
+fn agent_at(rt: oxide.app.Runtime<TerrariumApp, Msg>, ix: u64) -> (str, str) {
+    match rt.state.chat {
+        .Some(c) => {
+            if ix < c.rows.len() {
+                match c.rows[ix] {
+                    .Agent { id, text } => (id.clone(), text.clone()),
+                    _ => ("", ""),
+                }
+            } else {
+                ("", "")
+            }
+        }
+        .None => ("", ""),
+    }
+}
+
+/// (text, live) of the reply row at `ix`.
+fn reply_at(rt: oxide.app.Runtime<TerrariumApp, Msg>, ix: u64) -> (str, bool) {
+    match rt.state.chat {
+        .Some(c) => {
+            if ix < c.rows.len() {
+                match c.rows[ix] {
+                    .Reply { text, live } => (text.clone(), live),
+                    _ => ("", false),
+                }
+            } else {
+                ("", false)
+            }
+        }
+        .None => ("", false),
+    }
+}
+
+/// How many activity lines the block at `ix` holds.
+fn activity_count(rt: oxide.app.Runtime<TerrariumApp, Msg>, ix: u64) -> u64 {
+    match rt.state.chat {
+        .Some(c) => {
+            if ix < c.rows.len() {
+                match c.rows[ix] {
+                    .Activity { lines, .. } => lines.len(),
+                    _ => 0u64,
+                }
+            } else {
+                0u64
+            }
+        }
+        .None => 0u64,
+    }
+}
+
+/// (stopped, text) of the note row at `ix`.
+fn note_at(rt: oxide.app.Runtime<TerrariumApp, Msg>, ix: u64) -> (bool, str) {
+    match rt.state.chat {
+        .Some(c) => {
+            if ix < c.rows.len() {
+                match c.rows[ix] {
+                    .Note { stopped, text } => (stopped, text.clone()),
+                    _ => (false, ""),
+                }
+            } else {
+                (false, "")
+            }
+        }
+        .None => (false, ""),
+    }
+}
+
+/// Element id of conversation row `ix` in the realized list:
+/// the chat column's list stack, its inner list, the row index.
+fn chat_row_id(ix: u64) -> ui.Id {
+    root().child("chat").child("chat_list").child("chat_list_list").index(ix)
+}
+
+fn status_kind(rt: oxide.app.Runtime<TerrariumApp, Msg>) -> str {
+    match rt.state.chat {
+        .Some(c) => match c.status {
+            .None => "none",
+            .Some(.Reconnecting) => "reconnecting",
+            .Some(.ConnectionLost) => "lost",
+            .Some(.Error { .. }) => "error",
+        },
+        .None => "none",
+    }
+}
+
+fn status_error(rt: oxide.app.Runtime<TerrariumApp, Msg>) -> (str, bool) {
+    match rt.state.chat {
+        .Some(c) => match c.status {
+            .Some(.Error { text, send_again }) => (text.clone(), send_again),
+            _ => ("", false),
+        },
+        .None => ("", false),
+    }
+}
+
+test "history load renders user and agent messages in order" {
+    let (rt, h) = boot_signed_in()
+    let _ = h.dispatch(mut rt, Msg.OpenAgent { agent_id: "a1", name: "Ada" })
+    deliver(mut rt, .ListMessages, ok("{\"messages\":[{\"id\":\"u1\",\"text\":\"first\",\"sender\":\"user\",\"created_at\":\"2026-12-30T11:00:00Z\"},{\"id\":\"m1\",\"text\":\"reply one\",\"sender\":\"agent\",\"created_at\":\"2026-12-30T11:01:00Z\"},{\"id\":\"u2\",\"text\":\"second\",\"sender\":\"user\",\"created_at\":\"2026-12-30T11:02:00Z\"}],\"next_cursor\":\"41\"}"))
+    settle(mut h, mut rt)
+    assert nrows(rt) == 3u64
+    let (id0, text0, _) = user_at(rt, 0u64)
+    assert id0 == "u1" && text0 == "first"
+    let (id1, text1) = agent_at(rt, 1u64)
+    assert id1 == "m1" && text1 == "reply one"
+    let (id2, text2, _) = user_at(rt, 2u64)
+    assert id2 == "u2" && text2 == "second"
+    match rt.state.chat {
+        .Some(c) => {
+            assert c.history_loaded
+            assert c.history_cursor == .Some("41")
+        }
+        .None => assert false,
+    }
+    assert h.has(root().child("chat").child("chat_list"))
+}
+
+test "a scripted run end to end: send, stream, activity, finish, verify" {
+    let (rt, h) = boot_chat()
+    // Compose and send: the message appends locally at once, in
+    // the sending state, and the POST carries the text and a key.
+    let _ = h.dispatch(mut rt, Msg.DraftChanged("hello"))
+    let _ = h.dispatch(mut rt, Msg.SendMessage)
+    assert nrows(rt) == 1u64
+    let (key, text0, mark0) = user_at(rt, 0u64)
+    assert text0 == "hello" && mark0 is .Sending
+    assert !key.is_empty()
+    let due = rt.state.client.take_due(999_999_999_999u64)
+    assert due.len() == 1u64 && due[0].call is .SendMessage && due[0].client_key == key
+    // Put the request back and answer it as the pump would.
+    rt.state.client.outbox.push(due[0].clone())
+    deliver(mut rt, .SendMessage, ok("{\"run_id\":\"r1\",\"status\":\"started\",\"flags\":{\"browser_automation\":true}}"))
+    let (_, _, mark1) = user_at(rt, 0u64)
+    assert mark1 is .Sent
+    assert rt.state.runs.len() == 1u64 && rt.state.runs[0].phase is .Live
+    // The stream: start, two deltas assembling into one reply, an
+    // activity line, and the finish.
+    rt.state.apply_stream_event("r1", ev("1", "run_started", "{\"run_id\":\"r1\",\"status\":\"working\"}"))
+    rt.state.apply_stream_event("r1", ev("2", "text_delta", "{\"text\":\"Hello \"}"))
+    rt.state.apply_stream_event("r1", ev("3", "text_delta", "{\"text\":\"there\"}"))
+    rt.state.apply_stream_event("r1", ev("4", "activity", "{\"line\":\"Ran the tests\"}"))
+    assert nrows(rt) == 3u64
+    assert activity_count(rt, 1u64) == 1u64
+    let (reply_text, reply_live) = reply_at(rt, 2u64)
+    assert reply_text == "Hello there" && reply_live
+    rt.state.apply_stream_event("r1", ev("5", "run_finished", "{\"final_message_id\":\"m9\"}"))
+    let (reply_text2, reply_live2) = reply_at(rt, 2u64)
+    assert reply_text2 == "Hello there" && !reply_live2
+    assert rt.state.runs[0].phase is .Closed
+    assert rt.state.cursors.is_empty()
+    // Run-end handling fetches the newest page to land the final
+    // message state; the page carries it, so the streamed reply
+    // becomes the settled history row.
+    deliver(mut rt, .ListMessages, ok("{\"messages\":[{\"id\":\"u1\",\"text\":\"hello\",\"sender\":\"user\",\"created_at\":\"2026-12-30T12:00:00Z\"},{\"id\":\"m9\",\"text\":\"Hello there\",\"sender\":\"agent\",\"created_at\":\"2026-12-30T12:01:00Z\"}]}"))
+    let (fid, ftext) = agent_at(rt, 2u64)
+    assert fid == "m9" && ftext == "Hello there"
+    assert rt.state.runs[0].reply_row is .None
+}
+
+test "stop during a run settles from the stream, not the stop response" {
+    let (rt, h) = boot_chat()
+    let _ = h.dispatch(mut rt, Msg.DraftChanged("do it"))
+    let _ = h.dispatch(mut rt, Msg.SendMessage)
+    deliver(mut rt, .SendMessage, ok("{\"run_id\":\"r1\",\"status\":\"started\",\"flags\":{}}"))
+    rt.state.apply_stream_event("r1", ev("1", "run_started", "{\"run_id\":\"r1\",\"status\":\"working\"}"))
+    rt.state.apply_stream_event("r1", ev("2", "text_delta", "{\"text\":\"working on it\"}"))
+    // The composer's morph is in its Stopping form while the stop
+    // is in flight.
+    let _ = h.dispatch(mut rt, Msg.StopRun)
+    assert rt.state.runs[0].phase is .Stopping
+    match rt.state.chat {
+        .Some(c) => assert chat_run_state(rt.state, c) is .Stopping,
+        .None => assert false,
+    }
+    let due = rt.state.client.take_due(999_999_999_999u64)
+    assert due.len() == 1u64 && due[0].call is .StopRun && due[0].run_id == "r1"
+    rt.state.client.outbox.push(due[0].clone())
+    deliver(mut rt, .StopRun, ok("{\"run_id\":\"r1\",\"status\":\"stopping\"}"))
+    // The stop response alone settles nothing.
+    assert rt.state.runs[0].phase is .Stopping
+    rt.state.apply_stream_event("r1", ev("3", "run_stopped", "{}"))
+    assert rt.state.runs[0].phase is .Closed
+    let (stopped, note_text) = note_at(rt, nrows(rt) - 1u64)
+    assert stopped && note_text == STOPPED_LINE
+}
+
+test "a failed send marks the row, and tap-to-retry reuses the same key" {
+    let (rt, h) = boot_chat()
+    let _ = h.dispatch(mut rt, Msg.DraftChanged("ping"))
+    let _ = h.dispatch(mut rt, Msg.SendMessage)
+    let (key, _, _) = user_at(rt, 0u64)
+    assert !key.is_empty()
+    // One automatic retry for a send on unavailable, then the
+    // failure lands on the row.
+    deliver(mut rt, .SendMessage, err(503u64, "unavailable", "harness is restarting"))
+    let (_, _, mark_a) = user_at(rt, 0u64)
+    assert mark_a is .Sending
+    assert rt.state.client.outbox.len() == 1u64 && rt.state.client.outbox[0].attempt == 2u64
+    rt.state.now_ns = rt.state.client.outbox[0].not_before_ns
+    deliver(mut rt, .SendMessage, err(503u64, "unavailable", "harness is restarting"))
+    let (_, _, mark_b) = user_at(rt, 0u64)
+    assert mark_b is .Failed { retryable: true }
+    // Section 11's form: the words are a plain text label, and
+    // the "Retry now" button is a separate element under them.
+    settle(mut h, mut rt)
+    assert h.has(chat_row_id(0u64).child("label"))
+    assert h.has(chat_row_id(0u64).child("retry"))
+    // Tap the button: the same key, the same body.
+    tap(mut h, mut rt, chat_row_id(0u64).child("retry"))
+    let (_, _, mark_c) = user_at(rt, 0u64)
+    assert mark_c is .Sending
+    let due = rt.state.client.take_due(999_999_999_999u64)
+    assert due.len() == 1u64 && due[0].call is .SendMessage && due[0].client_key == key
+    let body = due[0].body ?? ""
+    assert body == "{\"text\":\"ping\",\"client_key\":\"${key}\"}"
+}
+
+test "a maintenance-turned send waits with a plain label and no retry control" {
+    let (rt, h) = boot_chat()
+    let _ = h.dispatch(mut rt, Msg.DraftChanged("later"))
+    let _ = h.dispatch(mut rt, Msg.SendMessage)
+    deliver(mut rt, .SendMessage, err(503u64, "maintenance", "harness is down for maintenance"))
+    let (_, _, mark) = user_at(rt, 0u64)
+    assert mark is .Waiting
+    settle(mut h, mut rt)
+    // "Not sent yet" is a small label, not a control (section
+    // 11): the text element is there, and no button is.
+    assert h.has(chat_row_id(0u64).child("label"))
+    assert !h.has(chat_row_id(0u64).child("retry"))
+}
+
+test "a non-retryable failed send shows its label as text with no retry control" {
+    let (rt, h) = boot_chat()
+    let _ = h.dispatch(mut rt, Msg.DraftChanged("ping"))
+    let _ = h.dispatch(mut rt, Msg.SendMessage)
+    deliver(mut rt, .SendMessage, err(409u64, "conflict", "key already used with a different body"))
+    let (_, _, mark) = user_at(rt, 0u64)
+    assert mark is .Failed { retryable: false }
+    settle(mut h, mut rt)
+    // "Not sent" is plain text until M2's outbox brings its
+    // Edit and Delete actions: no button on the row.
+    assert h.has(chat_row_id(0u64).child("label"))
+    assert !h.has(chat_row_id(0u64).child("retry"))
+}
+
+test "a sequence gap takes the refetch path and reconciles without duplicates" {
+    let (rt, h) = boot_chat()
+    let _ = h.dispatch(mut rt, Msg.DraftChanged("hello"))
+    let _ = h.dispatch(mut rt, Msg.SendMessage)
+    deliver(mut rt, .SendMessage, ok("{\"run_id\":\"r1\",\"status\":\"started\",\"flags\":{}}"))
+    rt.state.apply_stream_event("r1", ev("1", "run_started", "{\"run_id\":\"r1\",\"status\":\"working\"}"))
+    rt.state.apply_stream_event("r1", ev("2", "text_delta", "{\"text\":\"partial\"}"))
+    // A gap: the stream is marked for close and a reconnect is
+    // due at once; the event is not applied.
+    rt.state.apply_stream_event("r1", ev("4", "text_delta", "{\"text\":\"lost\"}"))
+    assert rt.state.stream_kill
+    assert rt.state.stream_gap_strikes == 1u64
+    let (partial, partial_live) = reply_at(rt, 2u64)
+    assert partial == "partial" && partial_live
+    // The replay still starts above the cursor: the refetch path.
+    rt.state.apply_stream_event("r1", ev("5", "text_delta", "{\"text\":\"lost\"}"))
+    let due = rt.state.client.take_due(999_999_999_999u64)
+    assert due.len() == 1u64 && due[0].call is .GetRun && due[0].run_id == "r1"
+    rt.state.client.outbox.push(due[0].clone())
+    deliver(mut rt, .GetRun, ok("{\"run_id\":\"r1\",\"status\":\"completed\",\"outcome\":\"completed\",\"final_message_id\":\"m7\"}"))
+    deliver(mut rt, .ListMessages, ok("{\"messages\":[{\"id\":\"u1\",\"text\":\"hello\",\"sender\":\"user\",\"created_at\":\"2026-12-30T12:00:00Z\"},{\"id\":\"m7\",\"text\":\"the full reply\",\"sender\":\"agent\",\"created_at\":\"2026-12-30T12:01:00Z\"}]}"))
+    // The locally assembled reply is replaced by what the server
+    // has: exactly the page's two messages, no duplicates, no
+    // leftover streamed rows.
+    assert nrows(rt) == 2u64
+    let (uid, utext, _) = user_at(rt, 0u64)
+    assert uid == "u1" && utext == "hello"
+    let (mid, mtext) = agent_at(rt, 1u64)
+    assert mid == "m7" && mtext == "the full reply"
+    assert rt.state.runs[0].phase is .Closed
+    assert rt.state.cursors.is_empty()
+}
+
+test "duplicates drop against the durable cursor, which the reconnect resumes from" {
+    let (rt, h) = boot_chat()
+    let _ = h.dispatch(mut rt, Msg.DraftChanged("hello"))
+    let _ = h.dispatch(mut rt, Msg.SendMessage)
+    deliver(mut rt, .SendMessage, ok("{\"run_id\":\"r1\",\"status\":\"started\",\"flags\":{}}"))
+    rt.state.apply_stream_event("r1", ev("1", "run_started", "{\"run_id\":\"r1\",\"status\":\"working\"}"))
+    rt.state.apply_stream_event("r1", ev("2", "text_delta", "{\"text\":\"abc\"}"))
+    // A replayed event (a reconnect resumed from the cursor and
+    // the server resent one) is dropped by sequence.
+    rt.state.apply_stream_event("r1", ev("2", "text_delta", "{\"text\":\"abc\"}"))
+    rt.state.apply_stream_event("r1", ev("1", "run_started", "{\"run_id\":\"r1\",\"status\":\"working\"}"))
+    let (text, live) = reply_at(rt, 2u64)
+    assert text == "abc" && live
+    // The durable cursor stands at 2: it is what the pump hands
+    // the transport as Last-Event-ID on the next connect.
+    assert rt.state.cursors.len() == 1u64 && rt.state.cursors[0].applied == 2u64
+}
+
+test "backoff and silence transitions reach the status line wording" {
+    let (rt, h) = boot_chat()
+    let _ = h.dispatch(mut rt, Msg.DraftChanged("hello"))
+    let _ = h.dispatch(mut rt, Msg.SendMessage)
+    deliver(mut rt, .SendMessage, ok("{\"run_id\":\"r1\",\"status\":\"started\",\"flags\":{}}"))
+    // First failures: short attempts, the reconnecting line.
+    stream_failed(mut rt.state, "r1")
+    assert status_kind(rt) == "reconnecting"
+    let first_wait = rt.state.stream_next_at_ns
+    assert first_wait > 0u64
+    stream_failed(mut rt.state, "r1")
+    stream_failed(mut rt.state, "r1")
+    // The ladder has lengthened past short attempts: the
+    // connection-lost line, with its Retry now action.
+    assert status_kind(rt) == "lost"
+    assert rt.state.stream_next_at_ns > first_wait
+    // Retry now makes the next attempt due at once.
+    let _ = h.dispatch(mut rt, Msg.StatusAction)
+    assert rt.state.stream_next_at_ns == 0u64
+    // Silence: a stream open and unheard-from past 45 seconds is
+    // dead — closed by the pump (the kill flag) and on the ladder.
+    rt.state.stream.open = true
+    rt.state.stream.last_heard_s = rt.state.now_s - 46i64
+    rt.state.stream_watchdog()
+    assert !rt.state.stream.open && rt.state.stream_kill
+    assert status_kind(rt) == "lost"
+}
+
+test "opening a chat with a live run reattaches and replays it" {
+    let (rt, h) = boot_chat()
+    let _ = h.dispatch(mut rt, Msg.DraftChanged("hello"))
+    let _ = h.dispatch(mut rt, Msg.SendMessage)
+    deliver(mut rt, .SendMessage, ok("{\"run_id\":\"r1\",\"status\":\"started\",\"flags\":{}}"))
+    rt.state.apply_stream_event("r1", ev("1", "run_started", "{\"run_id\":\"r1\",\"status\":\"working\"}"))
+    rt.state.apply_stream_event("r1", ev("2", "text_delta", "{\"text\":\"half\"}"))
+    // Leave and return while the run is still live: the chat is
+    // rebuilt, the cursor restarts with the fresh screen, and the
+    // replay rebuilds the run's rows.
+    let _ = h.dispatch(mut rt, Msg.Back)
+    assert rt.state.chat is .None
+    let _ = h.dispatch(mut rt, Msg.OpenAgent { agent_id: "a1", name: "Ada" })
+    deliver(mut rt, .ListMessages, ok("{\"messages\":[{\"id\":\"u1\",\"text\":\"hello\",\"sender\":\"user\",\"created_at\":\"2026-12-30T12:00:00Z\"}]}"))
+    assert rt.state.cursors[0].applied == 0u64
+    assert rt.state.stream_kill
+    rt.state.apply_stream_event("r1", ev("1", "run_started", "{\"run_id\":\"r1\",\"status\":\"working\"}"))
+    rt.state.apply_stream_event("r1", ev("2", "text_delta", "{\"text\":\"half\"}"))
+    rt.state.apply_stream_event("r1", ev("3", "text_delta", "{\"text\":\" done\"}"))
+    assert nrows(rt) == 3u64
+    let (text, live) = reply_at(rt, 2u64)
+    assert text == "half done" && live
+    assert rt.state.cursors[0].applied == 3u64
+}
+
+test "a send during a live run queues server-side and shows its position" {
+    let (rt, h) = boot_chat()
+    let _ = h.dispatch(mut rt, Msg.DraftChanged("one"))
+    let _ = h.dispatch(mut rt, Msg.SendMessage)
+    deliver(mut rt, .SendMessage, ok("{\"run_id\":\"r1\",\"status\":\"started\",\"flags\":{}}"))
+    rt.state.apply_stream_event("r1", ev("1", "run_started", "{\"run_id\":\"r1\",\"status\":\"working\"}"))
+    // The composer still accepts typing and sending during a run;
+    // the contract queues the message server-side.
+    let _ = h.dispatch(mut rt, Msg.DraftChanged("two"))
+    let _ = h.dispatch(mut rt, Msg.SendMessage)
+    deliver(mut rt, .SendMessage, ok("{\"run_id\":\"r2\",\"status\":\"queued\",\"queue_position\":1,\"flags\":{}}"))
+    let (_, text, mark) = user_at(rt, nrows(rt) - 1u64)
+    assert text == "two" && mark is .Queued { position: 1u64 }
+    assert rt.state.runs.len() == 2u64 && rt.state.runs[1].phase is .Queued
+    // The followed run is still the first one.
+    assert desired_run(rt.state) == .Some("r1")
+}
+
+test "a run failure lands its line in place and on the status line" {
+    let (rt, h) = boot_chat()
+    let _ = h.dispatch(mut rt, Msg.DraftChanged("boom"))
+    let _ = h.dispatch(mut rt, Msg.SendMessage)
+    deliver(mut rt, .SendMessage, ok("{\"run_id\":\"r1\",\"status\":\"started\",\"flags\":{}}"))
+    rt.state.apply_stream_event("r1", ev("1", "run_started", "{\"run_id\":\"r1\",\"status\":\"working\"}"))
+    rt.state.apply_stream_event("r1", ev("2", "run_failed", "{\"code\":\"internal\",\"message\":\"the run failed\"}"))
+    assert rt.state.runs[0].phase is .Closed
+    let (stopped, note_text) = note_at(rt, nrows(rt) - 1u64)
+    assert !stopped && note_text == "the run failed"
+    let (err_text, send_again) = status_error(rt)
+    assert err_text == "the run failed" && send_again
+}
+
+test "an older page prepends on the list's cue, deduped by id" {
+    let (rt, h) = boot_signed_in()
+    let _ = h.dispatch(mut rt, Msg.OpenAgent { agent_id: "a1", name: "Ada" })
+    deliver(mut rt, .ListMessages, ok("{\"messages\":[{\"id\":\"m5\",\"text\":\"five\",\"sender\":\"agent\",\"created_at\":\"2026-12-30T11:05:00Z\"}],\"next_cursor\":\"5\"}"))
+    // Scroll toward the top: the list's wants_older cue fires the
+    // next page fetch with the stored cursor.
+    let _ = h.dispatch(mut rt, Msg.ChatScroll(100000.0))
+    let due = rt.state.client.take_due(999_999_999_999u64)
+    assert due.len() == 1u64 && due[0].call is .ListMessages && due[0].cursor == .Some("5")
+    rt.state.client.outbox.push(due[0].clone())
+    deliver(mut rt, .ListMessages, ok("{\"messages\":[{\"id\":\"m4\",\"text\":\"four\",\"sender\":\"agent\",\"created_at\":\"2026-12-30T11:04:00Z\"},{\"id\":\"m5\",\"text\":\"five\",\"sender\":\"agent\",\"created_at\":\"2026-12-30T11:05:00Z\"}]}"))
+    // m5 was already shown: it is not duplicated.
+    assert nrows(rt) == 2u64
+    let (id0, text0) = agent_at(rt, 0u64)
+    assert id0 == "m4" && text0 == "four"
+    let (id1, text1) = agent_at(rt, 1u64)
+    assert id1 == "m5" && text1 == "five"
+    match rt.state.chat {
+        .Some(c) => assert c.history_cursor is .None,
+        .None => assert false,
+    }
+}

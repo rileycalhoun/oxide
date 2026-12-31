@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright 2026 Riley Calhoun -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.rileycalhoun.terrarium">
+
+    <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="36" />
+    <!-- The app talks to the Terrarium harness over HTTP(S). -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <application
+        android:label="Terrarium"
+        android:theme="@android:style/Theme.Material.NoActionBar"
+        android:debuggable="true"
+        android:extractNativeLibs="false"
+        android:usesCleartextTraffic="true">
+        <!-- usesCleartextTraffic=true serves the M1 local harness build
+             (plain HTTP to the harness on the tailnet); it is removed
+             with the production TLS decision. -->
+        <!-- Activity-hosted BloodView (View mode): the Blood entry is
+             hosts/android/terrarium, and JNI_OnLoad in its library
+             registers BloodView's natives. Predictive Back stays
+             enabled (no enableOnBackInvokedCallback="false"): the
+             entry reports REQ_BACK while its nav stack can pop, and
+             the View delivers Back as Escape. -->
+        <activity
+            android:name="com.rileycalhoun.oxide.terrarium.MainActivity"
+            android:exported="true"
+            android:configChanges="orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|density|fontScale|uiMode"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

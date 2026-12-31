@@ -21,10 +21,11 @@ in a state another engineer can pick up without archaeology.
   `./build/oxide build-android` / `build-mac`. Keep README/docs/roadmap current
   when behavior, APIs, commands, or gaps change.
 - For Android work, `../blood-android-app` is the reference proving-ground app;
-  slice 1 vendors Blood v0.0.22 Android host files under `hosts/android/` per
+  slice 1 vendors Blood v0.0.28 Android host files under `hosts/android/` per
   `pkg/ui/android/README.md` and records local glue in `hosts/android/VENDORED.md`.
-  Workspace packages and toolchain are pinned to Blood v0.0.28 while those vendored host
-  files remain the v0.0.22 copies; re-vendor and verify on Android when updating them.
+  The vendored host files are the Blood v0.0.28 copies, verified byte-for-byte against
+  upstream except the documented local glue; the Terrarium entry package carries its own
+  copy of the same host (see `hosts/android/VENDORED.md`).
   Push missing Blood capabilities upstream instead of forking terminal core.
 
 ## Core invariants
