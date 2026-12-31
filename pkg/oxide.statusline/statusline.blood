@@ -1,0 +1,184 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Oxide kit Quiet status line (oxide.statusline): one small line inside
+/// the chat for transient states (sections 11 and 25). While reconnect
+/// attempts are short the line reads "Reconnecting…"; once they are not,
+/// it reads "Connection lost — still trying" with a "Retry now" button.
+/// An error the user should see — the harness's plain message for a
+/// failed run, or the app's own line for a local failure — is one line
+/// in the error colour, with a "Send again" button where sending again
+/// makes sense. The line is never a pop-up, never a toast, and never
+/// blocks the chat: it sits in the chat's flow, and the partial reply
+/// and activity feed stay on screen exactly as they are around it.
+///
+/// State split: the caller owns everything stateful — which state, if
+/// any, is current (it passes `.None` and the component draws nothing),
+/// the error lines' wording (a specific error's words are the harness's
+/// or the app's, never this component's), whether an error line offers
+/// Send again, and what the action message does (retry the connection
+/// now, send the message again). The component owns presentation only:
+/// the fixed states' settled wording, the paint, and the layout. There
+/// is no dismissal control and no timer: the caller replaces the line
+/// by passing a different state, and clears it by passing `.None`, as
+/// its own state changes.
+///
+/// Wording: the fixed strings are the sections' own, character for
+/// character — "Connection lost — still trying" keeps its em dash, and
+/// "Reconnecting…" keeps the ellipsis section 11's "What the user sees"
+/// gives it (sections 25 and 35 write the word without the ellipsis;
+/// section 11 is the part that settles this line's exact presentation,
+/// so its form is the one used).
+///
+/// Paint: the line sits at the caption step, the scale's smallest. The
+/// transient states are muted — they are the chat's furniture, not its
+/// content — and an error line takes the error colour, behind words
+/// that carry the meaning on their own: states are told by wording,
+/// never by colour alone. The row is the theme's minimum target tall in
+/// every state, so the chat does not jump as states change, and the
+/// action, where a state carries one, is a full oxide.button
+/// (Secondary, the quiet variant) at that same floor.
+///
+/// Announcements: the component builds no announcement machinery.
+/// Section 35 settles that "Reconnecting" and error lines are announced
+/// once; the caller's pattern is to issue oxide.app's `Cmds.announce`
+/// with the line's words at the moment its state changes to a new one —
+/// once per change, never per redraw — exactly as it announces a run's
+/// start and ending. The component declares no animation of any kind,
+/// so reduced-motion hosts lose nothing.
+///
+/// Element ids: the line's row is the caller's `key`; its words are
+/// `"<key>_text"` and the action button is `"<key>_action"` (its label
+/// `"<key>_action_label"`).
+namespace oxide.statusline
+
+/// The reconnecting state's settled words (section 11).
+pub const RECONNECTING: str = "Reconnecting…"
+
+/// The connection-lost state's settled words (section 11), em dash and
+/// all.
+pub const CONNECTION_LOST: str = "Connection lost — still trying"
+
+/// The connection-lost state's action label (section 11).
+pub const RETRY_NOW: str = "Retry now"
+
+/// An error line's action label, where sending again makes sense
+/// (sections 11 and 25).
+pub const SEND_AGAIN: str = "Send again"
+
+/// One current status-line state, as the caller picks it. The two
+/// connection states carry the sections' fixed wording; an error line
+/// carries the caller's own words and whether it offers Send again.
+pub enum State {
+    /// Reconnect attempts are short: the line only reports.
+    Reconnecting
+    /// Attempts are no longer short: the line offers Retry now.
+    ConnectionLost
+    /// One error line: the caller's plain words, in the error colour,
+    /// with a Send again action exactly while `send_again` is set.
+    Error { text: str, send_again: bool }
+}
+
+/// Paint and geometry for one state, resolved from theme tokens. Kept
+/// as plain data so tests can assert the token mapping and the exact
+/// wording without rendering a frame.
+pub struct Paint {
+    /// The line's words: the settled string for a fixed state, the
+    /// caller's text for an error line.
+    pub text: str
+    /// Muted for the transient states, the error colour for an error
+    /// line.
+    pub fg: ui.Color
+    /// The caption step.
+    pub font: ui.Font
+    /// One line at the caption step.
+    pub text_h: f32
+    /// The action's label, present exactly for the states the sections
+    /// give an action: Retry now for ConnectionLost, Send again for an
+    /// error line that offers it.
+    pub action: Option<str>
+    /// The row's height in every state: the theme's minimum target.
+    pub min_h: f32
+    /// Spacing between the words and the action.
+    pub gap: f32
+}
+
+/// Resolve a state to its words, paint, and action, entirely from `t`'s
+/// tokens and the settled wording.
+pub fn resolve(t: oxide.theme.Theme, state: State) -> Paint {
+    let base = Paint {
+        text: "",
+        fg: t.muted_text,
+        font: t.font(t.caption),
+        text_h: t.caption.size_pt * t.caption.line_height,
+        action: .None,
+        min_h: t.min_target,
+        gap: t.space_sm,
+    }
+    match state {
+        .Reconnecting => {
+            base.text = RECONNECTING
+            base
+        }
+        .ConnectionLost => {
+            base.text = CONNECTION_LOST
+            base.action = .Some(RETRY_NOW)
+            base
+        }
+        .Error { text, send_again } => {
+            base.text = text.clone()
+            base.fg = t.error
+            if send_again {
+                base.action = .Some(SEND_AGAIN)
+            }
+            base
+        }
+    }
+}
+
+/// Draw the status line for `state` under `key`, or nothing when the
+/// caller passes `.None`. `on_action` is the message the action button
+/// delivers; states without an action never deliver it, and the caller
+/// knows which state it set, so one message serves both actions. The
+/// caller draws the line in the chat's flow (under the history, above
+/// the composer) and announces the new state's words once, itself,
+/// through oxide.app's announce command, at the moment the state
+/// changes.
+pub fn line<Msg>(
+    mut v: ui.View<Msg>,
+    t: oxide.theme.Theme,
+    key: str,
+    state: Option<State>,
+    move on_action: Msg,
+) {
+    match state {
+        .None => {}
+        .Some(s) => {
+            let p = resolve(t, s)
+            // Child keys come from a clone of `key`: a closure may not
+            // capture a value that is also passed as a direct argument
+            // of the same call, and `key` itself goes to the row below.
+            let base = key.clone()
+            let text_key = std.text.concat(base, "_text")
+            let action_key = std.text.concat(base, "_action")
+            v.row(key, ui.Box {
+                w: .Fill,
+                h: .Hug,
+                min_h: p.min_h,
+                align: .Center,
+                gap: p.gap,
+            }) { mut v =>
+                let tst = v.style(ui.Style {
+                    color: .Some(p.fg),
+                    font: p.font,
+                    clip_children: true,
+                })
+                v.text_box(text_key, p.text, .Hug, .Hug, tst)
+                match p.action {
+                    .Some(label) => oxide.button.button(
+                        mut v, t, action_key, label, .None, oxide.button.Variant.Secondary, true, on_action),
+                    .None => {}
+                }
+            }
+        }
+    }
+}
