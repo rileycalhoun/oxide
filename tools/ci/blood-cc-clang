@@ -1,0 +1,11 @@
+#!/bin/sh
+# Blood passes -fno-gnu-inline-asm, which breaks pkg/ui linux shell_linux.c
+# UI_LINUX_DEP_LIB asm under clang. Strip it and force GNU inline asm on.
+# Same wrapper the local builds use (~/workspace/tools/blood-cc-clang).
+args=""
+for a in "$@"; do
+  [ "$a" = "-fno-gnu-inline-asm" ] && continue
+  args="$args
+$a"
+done
+printf '%s\n' "$args" | tail -n +2 | tr '\n' '\0' | xargs -0 clang -fgnu-inline-asm
