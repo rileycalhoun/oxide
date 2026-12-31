@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Oxide kit Navigation (oxide.nav): a screen stack over oxide.app's
+/// single-window runtime. The stack is a caller-owned value holding
+/// the app's own screen values — a screen is whatever the app
+/// composes, typically one enum: the agent list, one session per
+/// agent, connection requests, sign-in. Nav never inspects a screen,
+/// owns no content, and draws nothing of its own; it is the stack
+/// operations, the deep-entry shape section 28 settles, and the one
+/// draw-time rule for host Back.
+///
+/// The stack is root first, current last, and never empty: `new`
+/// seeds it with the root, `pop` refuses at the root, and `reset` /
+/// `deep_entry` replace it wholesale. Only the current screen is
+/// drawn (the app's draw reads `Stack.current` and draws that
+/// screen), so a covered screen's elements do not exist: they take
+/// no presses, no focus, and no space, and there is no transition —
+/// a screen change is the next frame, instant, so reduced-motion
+/// hosts lose nothing. What a screen shows when the user returns to
+/// it is the caller's own app state, which lives outside the stack;
+/// the stack carries only screen identity and arguments (which
+/// agent's session, which request), never per-screen content state.
+///
+/// Settled shapes, from the design sections:
+/// - The agent list is the home screen (section 24): it is the root
+///   the app seeds the stack with. Tapping a row pushes that agent's
+///   session (sections 24, 25); connection requests (section 29) and
+///   every other screen push the same way.
+/// - Deep entry (section 28): tapping a run-finished push opens the
+///   app straight into that agent's session — not the agent list.
+///   `deep_entry(root, target)` therefore builds exactly
+///   `[root, target]`, whatever was open before: Back from the
+///   landed session returns to the root, precisely as if the user
+///   had tapped the row themselves, and never to an unrelated screen
+///   that happened to be open when the push arrived.
+/// - A push for a since-deleted agent opens the agent list instead
+///   (section 28): the caller `reset`s to the root alone and shows
+///   its own line there (`That agent no longer exists.` is the
+///   caller's content on that screen; nav owns no wording).
+/// - If the user is signed out, the same session is landed in after
+///   sign-in (section 28): the caller holds the pending target and
+///   calls `deep_entry` once sign-in completes. Nav keeps no
+///   pending-entry state of its own.
+///
+/// The sections settle no stack limit and no duplicate-push rule, so
+/// there are none here: `push` always pushes, and how deep the user
+/// wanders is the app's own shape.
+///
+/// Host Back: in this ui version the host delivers Back as the
+/// Escape key — Blood's Android host maps the Back key to
+/// `ui.KeyIn.Escape` and captures it only when a key binding handles
+/// it; unhandled, the host does its own thing with Back (on Android,
+/// finishing the activity). `back` is the draw-time half of this
+/// package: called once per frame from the app's draw, it binds
+/// Escape to the caller's message exactly while the stack can pop.
+/// At the root nothing binds Escape, so Back stays the host's to
+/// finish. The caller's update answers the message with `Stack.pop`.
+/// Binding precedence stays the engine's (ui.View.key): a focused
+/// control's own key handling and a modal overlay's scoped bindings
+/// take Escape first, so an open dialog's Escape cancels the dialog
+/// rather than popping the screen beneath it — the behaviour the
+/// settled screens want. On a desktop the same binding makes the
+/// Escape key go back one screen, which is the same rule, not a
+/// second mechanism.
+///
+/// Focus and announcements: nav moves no focus and announces
+/// nothing. When a screen replaces another, the newly shown screen
+/// is what focus and screen readers should meet, but focus is a
+/// command, not a draw act: the caller issues oxide.app's
+/// `cmds.focus(...)` for the new screen's first control. Blood
+/// v0.0.22's measured behaviour (oxide.dialog's header records it,
+/// and this package's harness tests rely on it) is that a focus
+/// command issued in the very update that reveals a screen does not
+/// reliably land on a button revealed by that same update; issued
+/// once the new screen is mounted — any later update — it lands.
+/// What nav does guarantee is the negative: the old screen's
+/// elements unmount with it, so focus never stays on an element that
+/// no longer exists. If a screen change is to be announced, the
+/// caller announces it in its own words through `cmds.announce(...)`
+/// from the update that made the change; the sections settle
+/// announcements for status changes and completed actions, not for
+/// navigation itself, so nav invents no wording for it.
+///
+/// State split: the caller owns the stack (it sits in the app's
+/// state, like every kit state split), the screen values and what
+/// they mean, the per-screen content state, and every consequence
+/// of moving. Nav owns the stack's shape and the Back rule, and
+/// nothing else.
+namespace oxide.nav
+
+/// A stack of the app's own screen values: root first, current
+/// last, never empty. Generic over the screen type so the app
+/// composes its screens as one enum of its own; nav treats each
+/// value as opaque identity plus arguments.
+pub struct Stack<S> {
+    screens: Vec<S>
+}
+
+/// A stack sitting at its root: `root` is the only screen and the
+/// current one. For Terrarium that root is the agent list, the home
+/// screen (section 24).
+pub fn Stack.new<S>(move root: S) -> Stack<S> {
+    let screens: Vec<S> = []
+    screens.push(move root)
+    Stack<S> { screens }
+}
+
+/// The current screen: the top of the stack, the one the app draws.
+pub fn Stack.current<S>(s: Stack<S>) -> view S {
+    s.screens[s.screens.len() - 1u64]
+}
+
+/// How many screens the stack holds; 1 is the root alone.
+pub fn Stack.depth<S>(s: Stack<S>) -> u64 { s.screens.len() }
+
+/// Whether there is a screen under the current one to go back to.
+pub fn Stack.can_pop<S>(s: Stack<S>) -> bool { s.screens.len() > 1u64 }
+
+/// Push `screen` over the current one; it becomes current. This is
+/// the row tap of section 24: the tapped agent's session, carrying
+/// its arguments (which agent) as part of the screen value.
+pub fn Stack.push<S>(mut s: Stack<S>, move screen: S) {
+    s.screens.push(move screen)
+}
+
+/// Go back to the screen under the current one, dropping the
+/// current one. Returns whether anything popped: at the root there
+/// is nowhere to go back to, the stack is left exactly as it was,
+/// and the answer is false — Back at the root is the host's to
+/// finish (see `back`), never an error and never an exit from here.
+pub fn Stack.pop<S>(mut s: Stack<S>) -> bool {
+    if s.screens.len() <= 1u64 { return false }
+    let _ = s.screens.pop() catch { std.NotFound { .. } => return false }
+    true
+}
+
+/// Replace the whole stack with a lone root. The landing for a
+/// deep entry whose target is gone (section 28's deleted agent):
+/// the app shows the root, with its own line there.
+pub fn Stack.reset<S>(mut s: Stack<S>, move root: S) {
+    s.screens.clear()
+    s.screens.push(move root)
+}
+
+/// Deep entry, section 28's notification tap: land on `target`
+/// over `root`, whatever was open before. The stack becomes
+/// exactly `[root, target]`, so Back from the landed screen
+/// returns to the root — the same shape as navigating there by
+/// hand — and the screens that were open are gone, not buried
+/// under the landing.
+pub fn Stack.deep_entry<S>(mut s: Stack<S>, move root: S, move target: S) {
+    s.screens.clear()
+    s.screens.push(move root)
+    s.screens.push(move target)
+}
+
+/// The draw-time Back rule, called once per frame from the app's
+/// draw (on the root view or inside its root container): while the
+/// stack can pop, bind Escape — the key host Back arrives as in
+/// this ui version — to the caller's `on_back` message, whose
+/// update answers with `Stack.pop`. At the root (`can_pop` false)
+/// no binding is declared, so Back reaches the host unhandled and
+/// the host finishes, as the inventory settles: Back follows the
+/// host's Back behaviour.
+pub fn back<Msg>(mut v: ui.View<Msg>, can_pop: bool, move on_back: Msg) {
+    if can_pop {
+        v.key(ui.KeyIn.Escape, ui.Mods {}, move on_back)
+    }
+}
