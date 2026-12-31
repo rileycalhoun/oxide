@@ -13,7 +13,7 @@ for Android and macOS.
 | 0 — Foundations | Workspace/package layout, pinned Blood revision, docs, facade, headless test skeleton | Complete |
 | 1 — Terminal slice 1 | oxide.app runtime, oxide.test harness, terminal app, Kotlin Android host, Blood build/package CLI | Implemented; Android runtime verified on x86_64 emulator; physical-device/arm64 smoke remains |
 | 2 — Platform hosts | Android device/emulator CI and full IME/a11y/surface polish; macOS signing/notarization; iOS/Windows/Linux/Web hosts | Planned |
-| 3 — Services & kit | oxide.kit, oxide.theme, oxide.nav, oxide.platform contracts and component breadth | In progress: oxide.theme, oxide.button, oxide.field, oxide.dialog, oxide.appbar, oxide.badge, oxide.list, oxide.agentrow, oxide.msglist, oxide.streamtext, oxide.activity, oxide.statusline, oxide.voicebutton, oxide.composer, and oxide.conncard landed 2026-12-30, plus the oxide.app announce host effect; oxide.nav is being built for the Terrarium app |
+| 3 — Services & kit | oxide.kit, oxide.theme, oxide.nav, oxide.platform contracts and component breadth | In progress: oxide.theme, oxide.button, oxide.field, oxide.dialog, oxide.appbar, oxide.badge, oxide.list, oxide.agentrow, oxide.msglist, oxide.streamtext, oxide.activity, oxide.statusline, oxide.voicebutton, oxide.composer, oxide.conncard, and oxide.nav landed 2026-12-30, plus the oxide.app announce host effect; the Terrarium component set is complete |
 | 4 — Dev tools | Expanded oxide CLI (new/dev/snap), release packaging automation | Planned |
 | 5 — Public release | Stable contracts, release process, license/NOTICE review | Planned |
 

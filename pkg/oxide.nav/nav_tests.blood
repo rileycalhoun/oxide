@@ -1,0 +1,331 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Tests for oxide.nav: pure tests first — the stack operations over
+/// the app's own screen values, including arguments carried intact,
+/// pop at the root, and deep entry producing section 28's shape —
+/// then oxide.test harness tests over a tiny four-screen app: only
+/// the current screen renders, push replaces it, pop returns to the
+/// previous screen, deep entry lands on its target over the root,
+/// Escape is Back exactly while the stack can pop, and focus meets
+/// the new screen through the caller's focus command once the
+/// screen is mounted (the pattern oxide.dialog's header documents).
+namespace oxide.nav
+
+// ---- Pure tests (no rendering) ----
+
+/// A screen enum with arguments, as an app composes it: a session
+/// is identified by the agent's number, carried in the value.
+@derive(Copy, Eq, Show)
+enum Scr {
+    Home
+    Session(u64)
+    Requests
+}
+
+test "a new stack sits at its root" {
+    let nav = Stack.new(Scr.Home)
+    assert Stack.depth(nav) == 1u64
+    assert !Stack.can_pop(nav)
+    assert Stack.current(nav) == Scr.Home
+}
+
+test "push makes the pushed screen current, and pop returns through the screens under it" {
+    let nav = Stack.new(Scr.Home)
+    Stack.push(mut nav, Scr.Session(7u64))
+    assert Stack.depth(nav) == 2u64 && Stack.can_pop(nav)
+    assert Stack.current(nav) == Scr.Session(7u64)
+    Stack.push(mut nav, Scr.Requests)
+    assert Stack.depth(nav) == 3u64
+    assert Stack.current(nav) == Scr.Requests
+    assert Stack.pop(mut nav)
+    assert Stack.current(nav) == Scr.Session(7u64)
+    assert Stack.pop(mut nav)
+    assert Stack.current(nav) == Scr.Home
+    assert Stack.depth(nav) == 1u64 && !Stack.can_pop(nav)
+}
+
+test "pop at the root changes nothing and reports false" {
+    let nav = Stack.new(Scr.Home)
+    assert !Stack.pop(mut nav)
+    assert !Stack.pop(mut nav)
+    assert Stack.depth(nav) == 1u64
+    assert Stack.current(nav) == Scr.Home
+}
+
+test "deep entry lands on the target over the root, whatever was open" {
+    let nav = Stack.new(Scr.Home)
+    Stack.push(mut nav, Scr.Session(1u64))
+    Stack.push(mut nav, Scr.Requests)
+    Stack.deep_entry(mut nav, Scr.Home, Scr.Session(9u64))
+    // Exactly [root, target]: the target is current, and one pop
+    // reaches the root — not the Requests screen that was open when
+    // the entry arrived.
+    assert Stack.depth(nav) == 2u64
+    assert Stack.current(nav) == Scr.Session(9u64)
+    assert Stack.pop(mut nav)
+    assert Stack.current(nav) == Scr.Home
+    assert !Stack.can_pop(nav)
+}
+
+test "deep entry from the root alone still puts the root under the target" {
+    let nav = Stack.new(Scr.Home)
+    Stack.deep_entry(mut nav, Scr.Home, Scr.Session(4u64))
+    assert Stack.depth(nav) == 2u64
+    assert Stack.current(nav) == Scr.Session(4u64)
+    assert Stack.pop(mut nav)
+    assert Stack.current(nav) == Scr.Home
+}
+
+test "reset returns to a lone root" {
+    let nav = Stack.new(Scr.Home)
+    Stack.push(mut nav, Scr.Session(2u64))
+    Stack.push(mut nav, Scr.Requests)
+    Stack.reset(mut nav, Scr.Home)
+    assert Stack.depth(nav) == 1u64 && !Stack.can_pop(nav)
+    assert Stack.current(nav) == Scr.Home
+}
+
+/// A screen whose arguments are not Copy: a session named by a
+/// string. The stack must carry the arguments intact without the
+/// screen type giving nav anything but values to hold.
+@derive(Eq, Show)
+enum Named {
+    Home
+    Agent { name: str, run: u64 }
+}
+
+test "arguments ride the stack intact, strings included" {
+    let nav = Stack.new(Named.Home)
+    Stack.push(mut nav, Named.Agent { name: "Ada", run: 7u64 })
+    Stack.push(mut nav, Named.Home)
+    assert Stack.pop(mut nav)
+    match Stack.current(nav) {
+        .Agent { name, run } => assert name == "Ada" && run == 7u64
+        _ => assert false
+    }
+    Stack.deep_entry(mut nav, Named.Home, Named.Agent { name: "Grace", run: 3u64 })
+    match Stack.current(nav) {
+        .Agent { name, run } => assert name == "Grace" && run == 3u64
+        _ => assert false
+    }
+}
+
+// ---- Harness tests (oxide.test) ----
+
+@derive(Copy, Eq, Show)
+enum Screen {
+    List
+    One
+    Two
+    Requests
+}
+
+@derive(Copy, Eq, Show)
+enum TestMsg {
+    OpenOne
+    OpenTwo
+    OpenRequests
+    DeepTwo
+    Back
+    Ping
+    FocusHere
+}
+
+/// The tiny app: four screens over one nav stack. The List is the
+/// root; One and Two are sessions reached by pushes; Requests is
+/// another push, and the place a deep entry is fired from. Each
+/// screen is a title line and at least one real button, so focus
+/// has somewhere honest to land.
+struct NavApp {
+    nav: Stack<Screen>
+    backs: u64 = 0u64
+    pings: u64 = 0u64
+}
+
+fn title<Msg>(mut v: ui.View<Msg>, t: oxide.theme.Theme, key: str, text: str) {
+    let st = v.style(ui.Style { color: .Some(t.text), font: t.font(t.title) })
+    v.text_box(key, text, .Fill, .Hug, st)
+}
+
+fn draw_screen(mut v: ui.View<TestMsg>, t: oxide.theme.Theme, scr: Screen) {
+    match scr {
+        .List => {
+            v.col("scr_list", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start, gap: t.space_md }) { mut v =>
+                title(mut v, t, "scr_list_title", "Agents")
+                oxide.button.button(mut v, t, "list_open", "Open one", .None, .Primary, true, TestMsg.OpenOne)
+                oxide.button.button(mut v, t, "list_requests", "Requests", .None, .Secondary, true, TestMsg.OpenRequests)
+            }
+        }
+        .One => {
+            v.col("scr_one", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start, gap: t.space_md }) { mut v =>
+                title(mut v, t, "scr_one_title", "Session one")
+                oxide.button.button(mut v, t, "one_open", "Open two", .None, .Primary, true, TestMsg.OpenTwo)
+            }
+        }
+        .Two => {
+            v.col("scr_two", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start, gap: t.space_md }) { mut v =>
+                title(mut v, t, "scr_two_title", "Session two")
+                oxide.button.button(mut v, t, "two_ping", "Ping", .None, .Primary, true, TestMsg.Ping)
+            }
+        }
+        .Requests => {
+            v.col("scr_requests", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start, gap: t.space_md }) { mut v =>
+                title(mut v, t, "scr_requests_title", "Requests")
+                oxide.button.button(mut v, t, "req_deep", "Open session two", .None, .Primary, true, TestMsg.DeepTwo)
+            }
+        }
+    }
+}
+
+/// The first button of each screen: where the app's update sends
+/// focus after a screen change, once the screen is mounted.
+fn screen_btn(scr: Screen) -> ui.Id {
+    let base = ui.Id.root().child("nav_app")
+    match scr {
+        .List => base.child("scr_list").child("list_open")
+        .One => base.child("scr_one").child("one_open")
+        .Two => base.child("scr_two").child("two_ping")
+        .Requests => base.child("scr_requests").child("req_deep")
+    }
+}
+
+impl oxide.app.App<TestMsg> for NavApp {
+    fn draw(s: NavApp, mut v: ui.View<TestMsg>) {
+        let t = oxide.theme.Theme.dark()
+        let root_st = v.style(ui.Style { bg: .Some(t.surface) })
+        v.col("nav_app", ui.Box { style: root_st, w: .Fill, h: .Fill, align: .Start, justify: .Start }) { mut v =>
+            back(mut v, Stack.can_pop(s.nav), TestMsg.Back)
+            draw_screen(mut v, t, Stack.current(s.nav))
+        }
+    }
+
+    fn on_event(mut s: NavApp, ev: oxide.app.Event, mut host: oxide.app.Host) {
+        let _ = s
+        let _ = ev
+        let _ = host
+    }
+
+    fn update(mut s: NavApp, msg: TestMsg, mut cmds: oxide.app.Cmds<TestMsg>) {
+        match msg {
+            .OpenOne => Stack.push(mut s.nav, Screen.One)
+            .OpenTwo => Stack.push(mut s.nav, Screen.Two)
+            .OpenRequests => Stack.push(mut s.nav, Screen.Requests)
+            .DeepTwo => Stack.deep_entry(mut s.nav, Screen.List, Screen.Two)
+            .Back => {
+                s.backs += 1u64
+                let _ = Stack.pop(mut s.nav)
+            }
+            .Ping => s.pings += 1u64
+            .FocusHere => cmds.focus(screen_btn(Stack.current(s.nav)))
+        }
+    }
+}
+
+fn boot() -> (oxide.app.Runtime<NavApp, TestMsg>, oxide.test.Harness<TestMsg>) {
+    let app = NavApp { nav: Stack.new(Screen.List) }
+    let rt: oxide.app.Runtime<NavApp, TestMsg> = oxide.app.Runtime.new(app, 360.0, 480.0)
+    let harness = oxide.test.Harness.new<TestMsg>(512u64, 360.0, 480.0)
+    (move rt, move harness)
+}
+
+fn root_id() -> ui.Id { ui.Id.root().child("nav_app") }
+
+fn scr_id(name: str) -> ui.Id { root_id().child(name) }
+
+fn press_at(mut h: oxide.test.Harness<TestMsg>, mut rt: oxide.app.Runtime<NavApp, TestMsg>, id: ui.Id) {
+    let r = h.expect_rect(id)
+    let _ = h.down(mut rt, r.x + r.w / 2.0, r.y + r.h / 2.0)
+    let _ = h.up(mut rt, r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+test "only the current screen renders, and a push replaces it" {
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    assert h.has(scr_id("scr_list"))
+    assert !h.has(scr_id("scr_one")) && !h.has(scr_id("scr_two"))
+    let _ = h.dispatch(mut rt, TestMsg.OpenOne)
+    assert h.has(scr_id("scr_one"))
+    assert !h.has(scr_id("scr_list")) && !h.has(scr_id("scr_two"))
+    assert Stack.depth(rt.state.nav) == 2u64
+    // A real press on the new screen's button pushes the next one.
+    press_at(mut h, mut rt, scr_id("scr_one").child("one_open"))
+    assert h.has(scr_id("scr_two"))
+    assert !h.has(scr_id("scr_one"))
+    assert Stack.depth(rt.state.nav) == 3u64
+}
+
+test "pop returns to the previous screen, rendered again in full" {
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    let _ = h.dispatch(mut rt, TestMsg.OpenOne)
+    let _ = h.dispatch(mut rt, TestMsg.OpenTwo)
+    assert h.has(scr_id("scr_two"))
+    let _ = h.dispatch(mut rt, TestMsg.Back)
+    assert h.has(scr_id("scr_one"))
+    assert h.has(scr_id("scr_one").child("one_open"))
+    assert !h.has(scr_id("scr_two"))
+    let _ = h.dispatch(mut rt, TestMsg.Back)
+    assert h.has(scr_id("scr_list"))
+    assert h.has(scr_id("scr_list").child("list_open"))
+    assert h.has(scr_id("scr_list").child("list_requests"))
+    assert Stack.depth(rt.state.nav) == 1u64
+}
+
+test "Escape is Back exactly while the stack can pop" {
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    // At the root no binding exists: Escape delivers nothing, and
+    // Back stays the host's to finish.
+    let _ = h.key(mut rt, ui.KeyIn.Escape, ui.Mods {})
+    assert rt.state.backs == 0u64
+    assert h.has(scr_id("scr_list"))
+    let _ = h.dispatch(mut rt, TestMsg.OpenOne)
+    let _ = h.key(mut rt, ui.KeyIn.Escape, ui.Mods {})
+    assert rt.state.backs == 1u64
+    assert h.has(scr_id("scr_list"))
+    assert Stack.depth(rt.state.nav) == 1u64
+}
+
+test "a Back message at the root leaves the stack exactly as it was" {
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    let _ = h.dispatch(mut rt, TestMsg.Back)
+    assert rt.state.backs == 1u64
+    assert Stack.depth(rt.state.nav) == 1u64
+    assert Stack.current(rt.state.nav) == Screen.List
+    assert h.has(scr_id("scr_list"))
+}
+
+test "deep entry lands on its target over the root, and Back from it reaches the root" {
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    let _ = h.dispatch(mut rt, TestMsg.OpenRequests)
+    assert h.has(scr_id("scr_requests"))
+    let _ = h.dispatch(mut rt, TestMsg.DeepTwo)
+    assert h.has(scr_id("scr_two"))
+    assert Stack.depth(rt.state.nav) == 2u64
+    // Back from the landed screen reaches the List, not the
+    // Requests screen that was open when the entry arrived.
+    let _ = h.key(mut rt, ui.KeyIn.Escape, ui.Mods {})
+    assert h.has(scr_id("scr_list"))
+    assert !h.has(scr_id("scr_requests"))
+    assert Stack.depth(rt.state.nav) == 1u64
+}
+
+test "focus meets the new screen through the caller's command, once the screen is mounted" {
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    let _ = h.dispatch(mut rt, TestMsg.OpenOne)
+    let _ = h.dispatch(mut rt, TestMsg.OpenTwo)
+    assert h.has(scr_id("scr_two"))
+    // The previous screens' elements are gone, so focus cannot be
+    // sitting on either of their buttons.
+    assert ui.Scene.focused(h.scene) != screen_btn(Screen.List)
+    assert ui.Scene.focused(h.scene) != screen_btn(Screen.One)
+    // The caller's focus command, issued now the screen is mounted,
+    // lands on its first control, and Enter activates it.
+    let _ = h.dispatch(mut rt, TestMsg.FocusHere)
+    assert ui.Scene.focused(h.scene) == screen_btn(Screen.Two)
+    let _ = h.key(mut rt, ui.KeyIn.Enter, ui.Mods {})
+    assert rt.state.pings == 1u64
+}

@@ -1,0 +1,17 @@
+/// Oxide kit Navigation component (Phase 3 kit): a caller-owned screen stack over the single-window runtime — push, pop, reset, and deep entry (section 28) over the app's own screen values, plus the host-Back binding rule. Nav owns no content and draws nothing of its own.
+Package {
+    name: "oxide.nav"
+    version: "0.1.0"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+    test_deps: [
+        Dep { name: "oxide.app" }
+        Dep { name: "oxide.test" }
+        Dep { name: "oxide.theme" }
+        Dep { name: "oxide.button" }
+    ]
+}
