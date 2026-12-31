@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Oxide kit List (oxide.list): the scrollable vertical list the agent list
+/// (sections 24 and 34) and the connections list (section 29) sit in. Rows are
+/// drawn by the caller, in the caller's order, into the list's row slot: the
+/// list never sorts, reorders, or moves a row while it is on screen, and it
+/// never learns the rows' shape, so the agent row, a connection row, and a
+/// plain row all fit the same container. Rows are separated by spacing from
+/// the theme tokens, never by separator lines or separator elements. The
+/// empty state is a separate draw: one line of the caller's words and one
+/// caller-supplied oxide.button, in place of the rows.
+///
+/// State split: the caller owns the row data and the empty/not-empty choice;
+/// the component owns presentation only. Scroll position is the one piece of
+/// state the caller does not hold, because Blood v0.0.22's `ui.View.scroll`
+/// primitive owns it: the engine keeps the offset scoped to the scroll
+/// element's key, so the position survives redraws exactly as long as the
+/// caller keeps the same key for the list, and wheel and touch input over the
+/// region scroll it without any message round-trip through the app. There is
+/// deliberately no offset parameter, no scroll-to API, and no scroll event:
+/// the plain list's settled behaviour (static order, silent refetch) needs
+/// none of them, and the message list (step 9) is the component that extends
+/// this machinery when paging needs them. There is no pull-to-refresh, no
+/// loading spinner, and no refresh affordance of any kind; refetch is the
+/// caller's silent business. The component declares no animation of its own,
+/// so reduced-motion hosts lose nothing. Rows draw in order, which is the
+/// focus order. The list draws no padding of its own: rows carry their own
+/// padding, as the agent row does.
+///
+/// Caller pattern: draw each row by calling a named row function from inside
+/// the rows closure (a loop calling `draw_agent_row(...)` is the expected
+/// shape). Blood closures are second-class, and the checker refuses a
+/// per-row closure literal nested inside a loop inside the rows closure;
+/// the named-function shape is also what keeps row drawing reusable.
+///
+/// Element ids, relative to the id the caller's `key` resolves to: the scroll
+/// region is the key itself and the rows are its children under their own
+/// keys; the empty state draws its line as `"<key>_line"` and its button as
+/// `"<key>_action"` (the button's label is `"<key>_action_label"`).
+namespace oxide.list
+
+/// Paint and geometry for the list, resolved from theme tokens. Kept as plain
+/// data so tests can assert the token mapping without rendering a frame.
+@derive(Copy)
+pub struct Paint {
+    /// Spacing between rows: the separator. There is no line.
+    pub gap: f32
+    /// The empty state's line: the muted colour in the body step.
+    pub empty_fg: ui.Color
+    pub empty_font: ui.Font
+    pub empty_text_h: f32
+    /// Spacing between the empty line and its button.
+    pub empty_gap: f32
+}
+
+/// Resolve the list's paint from `t`'s tokens: the small spacing step between
+/// rows, and the empty line in muted body text with a large step between the
+/// line and its button.
+pub fn resolve(t: oxide.theme.Theme) -> Paint {
+    let font = t.font(t.body)
+    font.align = ui.TextAlign.Center
+    Paint {
+        gap: t.space_sm,
+        empty_fg: t.muted_text,
+        empty_font: font,
+        empty_text_h: t.body.size_pt * t.body.line_height,
+        empty_gap: t.space_lg,
+    }
+}
+
+/// Draw the list: a scrollable vertical region filling the space the caller
+/// gives it, with the caller's rows drawn by `rows` in the order the caller
+/// draws them. The token gap separates the rows; nothing else is drawn
+/// between them. The caller draws each row under its own key as a child of
+/// this region.
+pub fn list<Msg>(mut v: ui.View<Msg>, t: oxide.theme.Theme, key: str, rows: |mut ui.View<Msg>| -> ()) {
+    let p = resolve(t)
+    // Blood closures are second-class: the caller's closure cannot be passed
+    // onward to `v.scroll` as a value, so it is invoked inside the scroll's
+    // own body closure, with the scroll region's child view.
+    v.scroll(key, ui.Box { w: .Fill, h: .Fill, gap: p.gap }) { mut v =>
+        rows(mut v)
+    }
+}
+
+/// Draw the empty state in place of the rows: one line of the caller's words,
+/// centred, in muted body text, and one button under it carrying the caller's
+/// label, variant, and message. The button is a full oxide.button, so it
+/// meets the 48dp target floor like every kit button.
+pub fn empty<Msg>(
+    mut v: ui.View<Msg>,
+    t: oxide.theme.Theme,
+    key: str,
+    line: str,
+    action_label: str,
+    variant: oxide.button.Variant,
+    move msg: Msg,
+) {
+    let p = resolve(t)
+    // The layout closure works from a clone of `key`: a closure may not capture
+    // a value that is also passed as a direct argument of the same call.
+    let inner_key = key.clone()
+    v.col(key, ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: p.empty_gap }) { mut v =>
+        let line_st = v.style(ui.Style { color: .Some(p.empty_fg), font: p.empty_font, clip_children: true })
+        let line_key = std.text.concat(inner_key, "_line")
+        v.text_box(line_key, line, .Hug, .Fixed { pt: p.empty_text_h }, line_st)
+        let action_key = std.text.concat(inner_key, "_action")
+        oxide.button.button(mut v, t, action_key, action_label, .None, variant, true, msg)
+    }
+}
