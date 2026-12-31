@@ -396,7 +396,7 @@ pub fn composer_multiline<Msg: std.Clone>(
             let fid = v.scope_id().child(input_key)
             let field_st = v.style(ui.Style {
                 bg: .Some(p.bg),
-                border: .Some(p.border),
+                border: p.border,
                 pressed_border: .Some(p.focus_border),
                 border_w: 1.0,
                 radius: p.radius,

@@ -162,7 +162,7 @@ pub fn resolve(t: oxide.theme.Theme) -> Paint {
         output_fg: t.muted_text,
         detail_font: t.font(t.caption),
         detail_h: t.caption.size_pt * t.caption.line_height,
-        cap_h: OUTPUT_CAP_LINES.to_f32() * t.caption.size_pt * t.caption.line_height,
+        cap_h: OUTPUT_CAP_LINES.to_f32() * (t.caption.size_pt * t.caption.line_height),
         min_h: t.min_target,
         line_gap: t.space_xs,
         gap: t.space_sm,

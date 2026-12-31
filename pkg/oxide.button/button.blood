@@ -5,7 +5,9 @@
 /// and never instead of it. All sizes, colours, and radii come from `oxide.theme` tokens:
 /// height is the theme's `min_target` (the 48dp accessibility floor), the corner radius is
 /// `radius_sm` (never a capsule, so a button in a bar never reads as a pill), and the text
-/// is the theme's button step, one step below nearby body text. Hover and pressed feedback
+/// is the theme's button step, one step below nearby body text. A button carries no
+/// outline at rest: its fill against the surface beneath is the whole separation, per
+/// the theme's tonal rule. Hover and pressed feedback
 /// ride on `ui.Style`'s hover/pressed fields, resolved from the same tokens. A disabled
 /// button paints in muted tokens, keeps its label as readable text (apps word the label
 /// with the reason where it matters, for example "Send (offline)"), and sends nothing on
@@ -29,7 +31,6 @@ pub struct Paint {
     pub hover_bg: ui.Color
     pub pressed_bg: ui.Color
     pub fg: ui.Color
-    pub border: ui.Color
     pub radius: f32
     pub height: f32
     pub font: ui.Font
@@ -50,7 +51,6 @@ pub fn resolve(t: oxide.theme.Theme, variant: Variant, enabled: bool) -> Paint {
         hover_bg: t.surface_raised,
         pressed_bg: t.surface_raised,
         fg: t.text,
-        border: t.border,
         radius: t.radius_sm,
         height: t.min_target,
         font,
@@ -66,7 +66,6 @@ pub fn resolve(t: oxide.theme.Theme, variant: Variant, enabled: bool) -> Paint {
             base.hover_bg = ui.Color.mix_srgb(t.accent, t.on_accent, 0.10)
             base.pressed_bg = ui.Color.mix_srgb(t.accent, t.on_accent, 0.22)
             base.fg = t.on_accent
-            base.border = t.accent
             base
         }
         .Secondary => {
@@ -79,7 +78,6 @@ pub fn resolve(t: oxide.theme.Theme, variant: Variant, enabled: bool) -> Paint {
             base.hover_bg = ui.Color.mix_srgb(t.error, t.on_error, 0.10)
             base.pressed_bg = ui.Color.mix_srgb(t.error, t.on_error, 0.22)
             base.fg = t.on_error
-            base.border = t.error
             base
         }
     }
@@ -105,8 +103,6 @@ pub fn button<Msg>(
         bg: .Some(p.bg),
         hover_bg: .Some(p.hover_bg),
         pressed_bg: .Some(p.pressed_bg),
-        border: .Some(p.border),
-        border_w: 1.0,
         radius: p.radius,
         pad: ui.Insets { left: t.space_lg, top: 0.0, right: t.space_lg, bottom: 0.0 },
         clip_children: true,

@@ -14,9 +14,9 @@ test "bar geometry resolves from the theme tokens with zero insets" {
     assert p.content_h == t.min_target
     assert p.bar_h == t.min_target + t.space_sm
     assert p.pad_top == 0.0 && p.pad_bottom == t.space_sm
-    assert p.pad_left == t.space_lg && p.pad_right == t.space_lg
-    assert p.title_font.size_pt == t.title.size_pt
-    assert p.title_fg == t.text && p.bg == t.surface
+    assert p.pad_left == t.screen_margin && p.pad_right == t.screen_margin
+    assert p.title_font.size_pt == t.page_title.size_pt
+    assert p.title_fg == t.text && p.bg == t.background
     assert p.menu_top == p.bar_h + t.space_sm
     assert p.item_h == t.min_target
     // Menu item text follows the button step rule (one step below body).
@@ -30,8 +30,8 @@ test "host insets shift the bar geometry and the menu offset" {
     let p = resolve(t, ui.Insets { left: 10.0, top: 24.0, right: 6.0, bottom: 0.0 })
     assert p.pad_top == 24.0
     assert p.bar_h == 24.0 + t.min_target + t.space_sm
-    assert p.pad_left == t.space_lg + 10.0
-    assert p.pad_right == t.space_lg + 6.0
+    assert p.pad_left == t.screen_margin + 10.0
+    assert p.pad_right == t.screen_margin + 6.0
     assert p.menu_top == p.bar_h + t.space_sm
 }
 

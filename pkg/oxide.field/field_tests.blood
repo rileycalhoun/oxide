@@ -16,29 +16,40 @@ test "geometry and type come from the theme tokens" {
     assert p.label_font.size_pt == t.secondary.size_pt
     assert p.error_font.size_pt == t.secondary.size_pt
     assert p.input_fg == t.text && p.label_fg == t.text
-    assert p.bg == t.surface_raised
+    assert p.bg == t.surface
 }
 
-test "no error means resting borders and no error line" {
+test "no error means no resting outline and no error line" {
     let t = oxide.theme.Theme.dark()
     let p = resolve(t, .None)
     assert !p.has_error
-    assert p.border == t.border
+    assert p.border is .None
     assert p.focus_border == t.accent
-    // An empty error string is no error: the line and the border both stay off.
+    // An empty error string is no error: the line and the outline both stay off.
     let empty = resolve(t, .Some(""))
     assert !empty.has_error
-    assert empty.border == t.border && empty.focus_border == t.accent
+    assert empty.border is .None && empty.focus_border == t.accent
 }
 
-test "an error recolours both borders and reserves the error line" {
+test "an error recolours both outlines and reserves the error line" {
     let t = oxide.theme.Theme.light()
     let p = resolve(t, .Some("Email is not a valid address"))
     assert p.has_error
-    assert p.border == t.error
+    assert p.border == .Some(t.error)
     assert p.focus_border == t.error
     assert p.error_fg == t.error
     assert p.error_h > 0.0
+}
+
+test "the safeguard form keeps a resting border, and an error still recolours it" {
+    let t = oxide.theme.Theme.dark()
+    let p = resolve_safeguard(t, .None)
+    assert !p.has_error
+    assert p.border == .Some(t.border)
+    assert p.focus_border == t.accent
+    assert p.bg == t.surface
+    let bad = resolve_safeguard(t, .Some("Names do not match"))
+    assert bad.border == .Some(t.error) && bad.focus_border == t.error
 }
 
 // ---- Pure masking and translation tests ----

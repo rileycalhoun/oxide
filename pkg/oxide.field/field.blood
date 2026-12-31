@@ -37,7 +37,11 @@ pub const MASK: str = "•"
 /// plain data so tests can assert the token mapping without rendering a frame.
 /// `focus_border` is not painted by the component: it rides on `ui.Style`'s
 /// pressed-border slot, which the engine paints while the field is
-/// keyboard-focused.
+/// keyboard-focused. `border` is the resting outline: `.None` for a plain field
+/// (the surface fill alone separates it, and focus never changes the fill or the
+/// text size), the error colour while an error stands, and the theme border for
+/// the safeguard form (`safeguard_field`), where the outline carries the guard's
+/// meaning.
 pub struct Paint {
     pub label_fg: ui.Color
     pub label_font: ui.Font
@@ -45,7 +49,7 @@ pub struct Paint {
     pub input_fg: ui.Color
     pub input_font: ui.Font
     pub bg: ui.Color
-    pub border: ui.Color
+    pub border: Option<ui.Color>
     pub focus_border: ui.Color
     pub radius: f32
     pub height: f32
@@ -56,15 +60,33 @@ pub struct Paint {
 }
 
 /// Resolve a field's paint from `t`'s tokens. An error that is present and
-/// non-empty turns the border (resting and focused alike, so the error survives
-/// focus while the user fixes it) and reserves the error line; an absent or empty
-/// error leaves the resting border and no error line.
+/// non-empty turns the outline (resting and focused alike, so the error survives
+/// focus while the user fixes it) to the error colour and reserves the error
+/// line; an absent or empty error leaves no resting outline and no error line.
 pub fn resolve(t: oxide.theme.Theme, error: Option<str>) -> Paint {
+    resolve_with(t, error, false)
+}
+
+/// Resolve the safeguard form's paint: identical to `resolve`, except the field
+/// keeps a resting border in the theme's border colour, because in a safeguard
+/// dialog the outline is what marks the entry as the guard. An error still
+/// turns the outline to the error colour.
+pub fn resolve_safeguard(t: oxide.theme.Theme, error: Option<str>) -> Paint {
+    resolve_with(t, error, true)
+}
+
+fn resolve_with(t: oxide.theme.Theme, error: Option<str>, guarded: bool) -> Paint {
     let has_error = match error {
         .Some(e) => !e.is_empty()
         .None => false
     }
-    let border = if has_error { t.error } else { t.border }
+    let border: Option<ui.Color> = if has_error {
+        .Some(t.error)
+    } else if guarded {
+        .Some(t.border)
+    } else {
+        .None
+    }
     let focus_border = if has_error { t.error } else { t.accent }
     Paint {
         label_fg: t.text,
@@ -72,7 +94,7 @@ pub fn resolve(t: oxide.theme.Theme, error: Option<str>) -> Paint {
         label_h: t.secondary.size_pt * t.secondary.line_height,
         input_fg: t.text,
         input_font: t.font(t.body),
-        bg: t.surface_raised,
+        bg: t.surface,
         border,
         focus_border,
         radius: t.radius_sm,
@@ -182,7 +204,36 @@ pub fn field<Msg>(
     error: Option<str>,
     send: |move ui.FieldChange| -> Msg,
 ) {
-    let p = resolve(t, error)
+    draw_field(mut v, t, key, label, state, variant, error, send, resolve(t, error))
+}
+
+/// Draw the safeguard form of the field (oxide.dialog's exact-match entries):
+/// the same field, with a resting border, because there the outline carries
+/// meaning. Element ids and change flow are identical to `field`.
+pub fn safeguard_field<Msg>(
+    mut v: ui.View<Msg>,
+    t: oxide.theme.Theme,
+    key: str,
+    label: str,
+    state: ui.TextField,
+    variant: Variant,
+    error: Option<str>,
+    send: |move ui.FieldChange| -> Msg,
+) {
+    draw_field(mut v, t, key, label, state, variant, error, send, resolve_safeguard(t, error))
+}
+
+fn draw_field<Msg>(
+    mut v: ui.View<Msg>,
+    t: oxide.theme.Theme,
+    key: str,
+    label: str,
+    state: ui.TextField,
+    variant: Variant,
+    error: Option<str>,
+    send: |move ui.FieldChange| -> Msg,
+    p: Paint,
+) {
     v.col(key, ui.Box { w: .Fill, h: .Hug, gap: t.space_xs }) { mut v =>
         let label_st = v.style(ui.Style {
             color: .Some(p.label_fg),
@@ -195,7 +246,7 @@ pub fn field<Msg>(
         let fid = v.scope_id().child(input_key)
         let field_st = v.style(ui.Style {
             bg: .Some(p.bg),
-            border: .Some(p.border),
+            border: p.border,
             pressed_border: .Some(p.focus_border),
             border_w: 1.0,
             radius: p.radius,
