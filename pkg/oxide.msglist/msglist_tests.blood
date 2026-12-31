@@ -1,0 +1,392 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Tests for oxide.msglist: pure tests first — the per-kind token mapping and
+/// the whole scroll-state machine (pin, unseen, prepend stability, near-top,
+/// resize), which is plain data and needs no rendering — then oxide.test
+/// harness tests over a tiny chat app whose rows are generated from stable
+/// sequence numbers, covering start-at-newest, wheel scrolling through the
+/// draw's input interception, the "New activity" button's life cycle, and
+/// prepend keeping the screen still.
+namespace oxide.msglist
+
+// ---- Pure resolution tests (no rendering) ----
+
+test "row paint maps each kind to its settled step and colour, in both appearances" {
+    for t in [oxide.theme.Theme.dark(), oxide.theme.Theme.light()] {
+        let user = row_paint(t, .User)
+        let agent = row_paint(t, .Agent)
+        let activity = row_paint(t, .Activity)
+        let error = row_paint(t, .ErrorLine)
+        let stopped = row_paint(t, .StoppedLine)
+        // User and agent messages: body step, text colour.
+        assert user.fg == t.text && user.font.size_pt == t.body.size_pt
+        assert agent.fg == t.text && agent.font.size_pt == t.body.size_pt
+        // Activity and stopped lines: one step down, muted.
+        assert activity.fg == t.muted_text && activity.font.size_pt == t.secondary.size_pt
+        assert stopped.fg == t.muted_text && stopped.font.size_pt == t.secondary.size_pt
+        // The error line: body step, error colour.
+        assert error.fg == t.error && error.font.size_pt == t.body.size_pt
+        // One line's height follows the step, and a text row's state height
+        // is its lines plus the token gap.
+        assert user.text_h == t.body.size_pt * t.body.line_height
+        assert activity.text_h == t.secondary.size_pt * t.secondary.line_height
+        assert text_row_h(t, .User, 2u64) == 2.0 * user.text_h + t.space_sm
+        assert resolve(t).gap == t.space_sm
+    }
+}
+
+// ---- Pure state tests (no rendering) ----
+
+fn heights(n: u64, h: f32) -> Vec<f32> {
+    let hs: Vec<f32> = []
+    for i in 0..n {
+        let _ = i
+        hs.push(h)
+    }
+    hs
+}
+
+test "the first append lands at the bottom, and appends follow while pinned" {
+    let s = State.new(480.0)
+    s.append(heights(10u64, 40.0))
+    // 400pt of content in a 480pt viewport: nothing to scroll, at the bottom.
+    assert s.count() == 10u64
+    assert s.at_bottom()
+    assert s.offset() == 0.0
+    s.append(heights(10u64, 40.0))
+    // 800pt of content: pinned means the offset followed to the new bottom.
+    assert s.at_bottom()
+    assert s.offset() == 320.0
+    assert !s.show_new_activity()
+}
+
+test "appends while scrolled up never move the view and feed the new-activity rule" {
+    let s = State.new(480.0)
+    s.append(heights(20u64, 40.0))
+    assert s.scroll_by(-200.0)
+    assert !s.at_bottom()
+    assert s.offset() == 120.0
+    s.append(heights(3u64, 40.0))
+    // The view did not move, and the arrivals are counted.
+    assert s.offset() == 120.0
+    assert s.show_new_activity()
+    // Scrolling to the bottom by hand clears the button.
+    assert s.scroll_by(100000.0)
+    assert s.at_bottom()
+    assert !s.show_new_activity()
+    // And the jump does the same from anywhere.
+    assert s.scroll_by(-200.0)
+    s.append(heights(1u64, 40.0))
+    assert s.show_new_activity()
+    s.jump_to_latest()
+    assert s.at_bottom()
+    assert !s.show_new_activity()
+}
+
+test "prepend grows the offset by exactly the prepended height and keeps the bottom a bottom" {
+    let s = State.new(480.0)
+    s.append(heights(20u64, 40.0))
+    assert s.scroll_by(-200.0)
+    let before = s.offset()
+    s.prepend(heights(5u64, 40.0))
+    assert s.count() == 25u64
+    assert s.offset() == before + 200.0
+    // At the bottom, prepending older history changes nothing on screen:
+    // the offset grows and the bottom stays the bottom.
+    let p = State.new(480.0)
+    p.append(heights(20u64, 40.0))
+    assert p.at_bottom()
+    p.prepend(heights(5u64, 40.0))
+    assert p.at_bottom()
+    assert p.offset() == 520.0
+}
+
+test "wants_older is a positional fact: true near the top, false at the bottom" {
+    let s = State.new(480.0)
+    assert !s.wants_older()
+    s.append(heights(30u64, 40.0))
+    assert !s.wants_older()
+    assert s.scroll_by(-100000.0)
+    assert s.offset() == 0.0
+    assert s.wants_older()
+}
+
+test "grow_last follows while pinned and never moves or badges a scrolled-up view" {
+    let s = State.new(480.0)
+    s.append(heights(20u64, 40.0))
+    // Pinned: growing the streaming reply keeps the bottom.
+    s.grow_last(80.0)
+    assert s.at_bottom()
+    assert s.offset() == 360.0
+    // Scrolled up: growth changes neither the offset nor the unseen count.
+    assert s.scroll_by(-100.0)
+    s.grow_last(120.0)
+    assert s.offset() == 260.0
+    assert !s.show_new_activity()
+}
+
+test "resize keeps a pinned view pinned and a loose view at its offset" {
+    let s = State.new(480.0)
+    s.append(heights(40u64, 40.0))
+    s.resize_view(240.0)
+    assert s.at_bottom()
+    assert s.offset() == 1360.0
+    assert s.scroll_by(-400.0)
+    assert s.offset() == 960.0
+    s.resize_view(480.0)
+    assert s.offset() == 960.0
+    assert !s.at_bottom()
+}
+
+// ---- Harness tests (oxide.test) ----
+
+@derive(Copy, Eq, Show)
+enum TestMsg {
+    Scrolled { dy: f32 }
+    Jump
+    AddLatest
+    LoadOlder
+}
+
+/// The tiny chat: rows are generated from stable sequence numbers, so a
+/// prepend (which lowers `base`) shifts indices without changing which
+/// sequence a row carries — the same identity the real history gets from
+/// message ids. Every row is 40pt tall. Kinds cycle by sequence so all
+/// five kinds appear.
+struct ChatApp {
+    msgs: State
+    base: u64 = 0u64
+    count: u64 = 0u64
+    jumps: u64 = 0u64
+    older_requests: u64 = 0u64
+    last_dy: f32 = 0.0
+}
+
+fn kind_of(seq: u64) -> Kind {
+    match seq % 5u64 {
+        0u64 => .User
+        1u64 => .Agent
+        2u64 => .Activity
+        3u64 => .ErrorLine
+        _ => .StoppedLine
+    }
+}
+
+/// One chat row at the height the app declares to `State` (40pt): a
+/// fixed-height row subtree carrying the sequence's text at its kind's
+/// paint. Drawing each row at its declared height is the component's
+/// standing caller rule, and it is what makes the geometry below exact.
+fn draw_chat_row<Msg>(mut v: ui.View<Msg>, t: oxide.theme.Theme, base: u64, i: u64) {
+    let seq = base + i
+    let p = row_paint(t, kind_of(seq))
+    let label = std.text.with_capacity(12u64)
+    label.push("Msg ")
+    std.text.push_u64(mut label, seq)
+    v.col_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 40.0 } }) { mut v =>
+        let st = v.style(ui.Style { color: .Some(p.fg), font: p.font, clip_children: true })
+        v.text_box("t", label, .Fill, .Fixed { pt: p.text_h }, st)
+    }
+}
+
+fn on_scroll_msg(dy: f32) -> TestMsg { TestMsg.Scrolled { dy } }
+
+impl oxide.app.App<TestMsg> for ChatApp {
+    fn draw(s: ChatApp, mut v: ui.View<TestMsg>) {
+        let t = oxide.theme.Theme.dark()
+        let base = s.base
+        let root_st = v.style(ui.Style { bg: .Some(t.surface) })
+        v.col("chat_app", ui.Box { style: root_st, w: .Fill, h: .Fill }) { mut v =>
+            draw(mut v, t, "history", s.msgs, on_scroll_msg, TestMsg.Jump) { mut v, first, end =>
+                for i in first..end {
+                    draw_chat_row(mut v, t, base, i)
+                }
+            }
+        }
+    }
+
+    fn on_event(mut s: ChatApp, ev: oxide.app.Event, mut host: oxide.app.Host) {
+        let _ = s
+        let _ = ev
+        let _ = host
+    }
+
+    fn update(mut s: ChatApp, msg: TestMsg, mut cmds: oxide.app.Cmds<TestMsg>) {
+        let _ = cmds
+        match msg {
+            .Scrolled { dy } => {
+                s.last_dy = dy
+                let _ = s.msgs.scroll_by(dy)
+                if s.msgs.wants_older() { s.older_requests += 1u64 }
+            }
+            .Jump => {
+                s.jumps += 1u64
+                s.msgs.jump_to_latest()
+            }
+            .AddLatest => {
+                s.count += 3u64
+                s.msgs.append(heights(3u64, 40.0))
+            }
+            .LoadOlder => {
+                s.base -= 5u64
+                s.count += 5u64
+                s.msgs.prepend(heights(5u64, 40.0))
+            }
+        }
+    }
+}
+
+fn boot(n: u64) -> (oxide.app.Runtime<ChatApp, TestMsg>, oxide.test.Harness<TestMsg>) {
+    let app = ChatApp { msgs: State.new(480.0), base: 100u64, count: n }
+    app.msgs.append(heights(n, 40.0))
+    let rt: oxide.app.Runtime<ChatApp, TestMsg> = oxide.app.Runtime.new(app, 360.0, 480.0)
+    let harness = oxide.test.Harness.new<TestMsg>(512u64, 360.0, 480.0)
+    (move rt, move harness)
+}
+
+fn history_root() -> ui.Id { ui.Id.root().child("chat_app").child("history") }
+
+fn row_id(i: u64) -> ui.Id { history_root().child("history_list").index(i) }
+
+fn new_button_id() -> ui.Id { history_root().child("history_newbar").child("history_new") }
+
+test "the history starts at the newest message" {
+    let (rt, h) = boot(60u64)
+    let _ = h.step(mut rt)
+    // Sixty 40pt rows in a 480pt viewport: the window realizes the tail,
+    // the last row sits at the viewport's bottom, and the head is not
+    // realized at all.
+    assert h.has(row_id(59u64))
+    assert !h.has(row_id(0u64))
+    let last = h.expect_rect(row_id(59u64))
+    assert last.y + last.h == 480.0
+    // No "New activity" button while pinned at the bottom.
+    assert !h.has(new_button_id())
+}
+
+test "wheel input over the list reaches the app as a scroll message and moves the window" {
+    let (rt, h) = boot(60u64)
+    let _ = h.step(mut rt)
+    let row50 = h.expect_rect(row_id(50u64))
+    let _ = h.wheel(mut rt, 180.0, 240.0, -240.0)
+    // The draw's interception delivered the delta, the app applied it, and
+    // the caller's near-top check ran (not yet near the top here).
+    assert rt.state.last_dy == -240.0
+    assert rt.state.older_requests == 0u64
+    // The content moved down by exactly the delta: the same row sits 240pt
+    // lower, and rows above the old window are realized now.
+    let row50_after = h.expect_rect(row_id(50u64))
+    assert row50_after.y - row50.y == 240.0
+    assert h.has(row_id(30u64))
+    // Scrolling the rest of the way up trips the caller's page check.
+    let _ = h.wheel(mut rt, 180.0, 240.0, -10000.0)
+    assert rt.state.older_requests >= 1u64
+    assert h.has(row_id(0u64))
+}
+
+test "new activity appears only while scrolled up, and its button jumps to the latest" {
+    let (rt, h) = boot(60u64)
+    let _ = h.step(mut rt)
+    // Appends while pinned: no button.
+    let _ = h.dispatch(mut rt, TestMsg.AddLatest)
+    assert !h.has(new_button_id())
+    // Scroll up, then new rows arrive: the button appears over the bottom.
+    let _ = h.wheel(mut rt, 180.0, 240.0, -240.0)
+    let _ = h.dispatch(mut rt, TestMsg.AddLatest)
+    let _ = h.step(mut rt)
+    let button = new_button_id()
+    assert h.has(button)
+    assert h.has(button.child("history_new_label"))
+    // The button meets the kit's 48dp floor.
+    let t = oxide.theme.Theme.dark()
+    let r = h.expect_rect(button)
+    assert r.h == t.min_target
+    // Pressing it delivers the caller's message, and the app jumps.
+    let _ = h.down(mut rt, r.x + r.w / 2.0, r.y + r.h / 2.0)
+    let _ = h.up(mut rt, r.x + r.w / 2.0, r.y + r.h / 2.0)
+    assert rt.state.jumps == 1u64
+    // After the jump the newest row is back at the bottom and the button
+    // is gone.
+    let _ = h.step(mut rt)
+    assert !h.has(new_button_id())
+    let last = h.expect_rect(row_id(65u64))
+    assert last.y + last.h == 480.0
+}
+
+/// A second tiny app that draws its rows with the component's own
+/// `text_row` helper, one of three kinds.
+struct TextRowApp {
+    msgs: State
+}
+
+impl oxide.app.App<TestMsg> for TextRowApp {
+    fn draw(s: TextRowApp, mut v: ui.View<TestMsg>) {
+        let t = oxide.theme.Theme.dark()
+        let root_st = v.style(ui.Style { bg: .Some(t.surface) })
+        v.col("text_app", ui.Box { style: root_st, w: .Fill, h: .Fill }) { mut v =>
+            draw(mut v, t, "history", s.msgs, on_scroll_msg, TestMsg.Jump) { mut v, first, end =>
+                for i in first..end {
+                    let kind: Kind = match i {
+                        0u64 => .User
+                        1u64 => .ErrorLine
+                        _ => .StoppedLine
+                    }
+                    let label = std.text.with_capacity(12u64)
+                    label.push("Line ")
+                    std.text.push_u64(mut label, i)
+                    text_row(mut v, t, kind, i, label)
+                }
+            }
+        }
+    }
+
+    fn on_event(mut s: TextRowApp, ev: oxide.app.Event, mut host: oxide.app.Host) {
+        let _ = s
+        let _ = ev
+        let _ = host
+    }
+
+    fn update(mut s: TextRowApp, msg: TestMsg, mut cmds: oxide.app.Cmds<TestMsg>) {
+        let _ = s
+        let _ = msg
+        let _ = cmds
+    }
+}
+
+test "text_row draws each kind as a realized row, in order" {
+    let t = oxide.theme.Theme.dark()
+    let app = TextRowApp { msgs: State.new(480.0) }
+    app.msgs.append([
+        text_row_h(t, .User, 1u64),
+        text_row_h(t, .ErrorLine, 1u64),
+        text_row_h(t, .StoppedLine, 1u64),
+    ])
+    let rt: oxide.app.Runtime<TextRowApp, TestMsg> = oxide.app.Runtime.new(app, 360.0, 480.0)
+    let h = oxide.test.Harness.new<TestMsg>(512u64, 360.0, 480.0)
+    let _ = h.step(mut rt)
+    let root = ui.Id.root().child("text_app").child("history").child("history_list")
+    // All three rows are realized, stacked in draw order. (Exact heights
+    // are the text system's, not asserted here; per-kind paint is covered
+    // by the pure tests, and exact geometry by the fixed-height app.)
+    let r0 = h.expect_rect(root.index(0u64))
+    let r1 = h.expect_rect(root.index(1u64))
+    let r2 = h.expect_rect(root.index(2u64))
+    assert r0.y < r1.y && r1.y < r2.y
+}
+
+test "prepending an older page keeps the visible rows exactly where they were" {
+    let (rt, h) = boot(60u64)
+    let _ = h.step(mut rt)
+    let _ = h.wheel(mut rt, 180.0, 240.0, -240.0)
+    // After scrolling up 240pt the anchor row (index 42) sits at the
+    // viewport's top; record where it sits.
+    let before = h.expect_rect(row_id(42u64))
+    assert before.y == 0.0
+    let _ = h.dispatch(mut rt, TestMsg.LoadOlder)
+    let _ = h.step(mut rt)
+    // The same sequence is now index 47, at the same height on screen, and
+    // the rows around it kept their relative order and spacing.
+    let after = h.expect_rect(row_id(47u64))
+    assert after.y == before.y
+    let next = h.expect_rect(row_id(48u64))
+    assert next.y - after.y == 40.0
+}
