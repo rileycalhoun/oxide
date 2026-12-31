@@ -5,7 +5,7 @@ layout: default
 
 # Roadmap
 
-Oxide is private pre-alpha. Slice 1 delivers a working terminal path over Blood's terminal stack
+Oxide is public pre-alpha. Slice 1 delivers a working terminal path over Blood's terminal stack
 for Android and macOS.
 
 | Phase | Scope | State |

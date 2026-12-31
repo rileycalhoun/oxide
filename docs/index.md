@@ -7,9 +7,9 @@ layout: default
 
 **A cross-platform app framework for [Blood](https://github.com/anomalyco/blood) — built on Blood's native UI.**
 
-> **Status:** private pre-alpha. Nothing is published or API-stable yet.
+> **Status:** public pre-alpha. The repository is public; nothing is published or API-stable yet.
 > Oxide is licensed under the [Apache License 2.0](https://github.com/rileycalhoun/oxide/blob/main/LICENSE);
-> public release and contribution terms are TBD.
+> contribution terms are TBD.
 
 Oxide is the application layer above Blood's existing pkg/ui framework. The first end-to-end
 terminal application targets Android and macOS, built directly on Blood's virtual terminal,
