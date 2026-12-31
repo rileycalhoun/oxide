@@ -1112,19 +1112,19 @@ fn key_u64(prefix: str, n: u64) -> str {
     s
 }
 
-fn blend(c1: ui.terminal.Srgb, c2: ui.terminal.Srgb, t: f32) -> ui.terminal.Srgb {
+fn blend(c1: vt.Rgb, c2: vt.Rgb, t: f32) -> vt.Rgb {
     let tt = if t < 0.0 { 0.0 } else if t > 1.0 { 1.0 } else { t }
     let r = c1.r.to_f32() + (c2.r.to_f32() - c1.r.to_f32()) * tt
     let g = c1.g.to_f32() + (c2.g.to_f32() - c1.g.to_f32()) * tt
     let b = c1.b.to_f32() + (c2.b.to_f32() - c1.b.to_f32()) * tt
-    ui.terminal.Srgb { r: r.to_u8(), g: g.to_u8(), b: b.to_u8() }
+    vt.Rgb { r: r.to_u8(), g: g.to_u8(), b: b.to_u8() }
 }
 
-fn to_color(c: ui.terminal.Srgb) -> ui.Color {
+fn to_color(c: vt.Rgb) -> ui.Color {
     ui.Color.srgb(c.r, c.g, c.b, 1.0)
 }
 
-fn to_color_a(c: ui.terminal.Srgb, a: f32) -> ui.Color {
+fn to_color_a(c: vt.Rgb, a: f32) -> ui.Color {
     ui.Color.srgb(c.r, c.g, c.b, a)
 }
 
