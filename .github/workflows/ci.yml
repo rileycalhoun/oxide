@@ -39,37 +39,20 @@ jobs:
           tar -xzf "/tmp/$asset" -C "$HOME/.local/blood"
           echo "$HOME/.local/blood" >> "$GITHUB_PATH"
 
+      - name: Fetch packages
+        run: |
+          # Blood 0.0.23 requires provenance receipts for the packages in
+          # package.lock before check/lint/test will run; a fresh toolchain
+          # install does not have them yet.
+          blood pkg fetch
+
       - name: blood check
         env:
           BLOOD_CC: ${{ github.workspace }}/tools/ci/blood-cc-clang
         run: |
           chmod +x tools/ci/blood-cc-clang
           blood --version
-          # Diagnostic form: check every workspace member and report each
-          # result, so one red member cannot hide the state of the rest.
-          fail=0
-          for d in pkg/*/ apps/*/ tools/*/ hosts/*/; do
-            if [ -f "${d}package.blood" ]; then
-              echo "== blood check $d"
-              blood check "$d" || { fail=1; echo "::error::blood check failed for $d"; }
-            fi
-          done
-          exit $fail
-
-      - name: Diagnose blood check (temporary)
-        if: always()
-        env:
-          BLOOD_CC: ${{ github.workspace }}/tools/ci/blood-cc-clang
-        run: |
-          chmod +x tools/ci/blood-cc-clang
-          echo "BLOOD_CC=$BLOOD_CC"
-          ls -la tools/ci/ || true
-          clang --version || true
-          blood check pkg/oxide > /tmp/check-out.txt 2>&1 || true
-          head -40 /tmp/check-out.txt | while IFS= read -r line; do
-            clean=$(printf '%s' "$line" | tr -d '%' | cut -c1-200)
-            echo "::error::CHECKOUT: $clean"
-          done
+          blood check
 
       - name: blood lint
         env:
