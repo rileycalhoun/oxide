@@ -1,0 +1,14 @@
+/// Oxide kit Quiet status line component (Phase 3 kit): one small line inside the chat for transient connection and error states — the settled reconnecting and connection-lost wordings, and caller-worded error lines, with a Retry now or Send again action exactly where the sections give one — built on oxide.theme tokens.
+Package {
+    name: "oxide.statusline"
+    version: "0.1.0"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "oxide.theme" }
+        Dep { name: "oxide.button" }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+    test_deps: [Dep { name: "oxide.app" }, Dep { name: "oxide.test" }]
+}

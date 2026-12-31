@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Tests for oxide.statusline: pure tests first — each state's exact
+/// settled wording, paint, and action presence, in both appearances,
+/// plus the error line's caller wording and Send again rule — then
+/// oxide.test harness tests over a tiny app that draws the line in a
+/// column (the chat's flow shape): each state renders its elements,
+/// the action is present exactly for the states that carry one and
+/// delivers the caller's message, and the no-state case draws nothing.
+/// The harness cannot read element text, so the exact words are
+/// asserted in the pure tests through `resolve`, and the harness
+/// asserts presence, geometry, and delivery.
+namespace oxide.statusline
+
+// ---- Pure tests (no rendering) ----
+
+test "the fixed states resolve to the settled words, muted, at the caption step" {
+    for t in [oxide.theme.Theme.dark(), oxide.theme.Theme.light()] {
+        let r = resolve(t, .Reconnecting)
+        assert r.text == "Reconnecting…"
+        assert r.text == RECONNECTING
+        assert r.fg == t.muted_text
+        assert r.action is .None
+        let c = resolve(t, .ConnectionLost)
+        assert c.text == "Connection lost — still trying"
+        assert c.text == CONNECTION_LOST
+        assert c.fg == t.muted_text
+        assert c.action == .Some(RETRY_NOW)
+        assert c.action == .Some("Retry now")
+        // Both states: the caption step, the target floor, token spacing.
+        for p in [r, c] {
+            assert p.font.size_pt == t.caption.size_pt && p.font.face == t.caption.face
+            assert p.text_h == t.caption.size_pt * t.caption.line_height
+            assert p.min_h == t.min_target
+            assert p.gap == t.space_sm
+        }
+    }
+}
+
+test "an error line keeps the caller's words, takes the error colour, and offers Send again only when asked" {
+    for t in [oxide.theme.Theme.dark(), oxide.theme.Theme.light()] {
+        let words = "The tool failed"
+        let with = resolve(t, .Error { text: words.clone(), send_again: true })
+        assert with.text == words
+        assert with.fg == t.error
+        assert with.action == .Some(SEND_AGAIN)
+        assert with.action == .Some("Send again")
+        let without = resolve(t, .Error { text: words.clone(), send_again: false })
+        assert without.text == words
+        assert without.fg == t.error
+        assert without.action is .None
+        // Same step and geometry as the transient states.
+        assert with.font.size_pt == t.caption.size_pt && with.min_h == t.min_target
+    }
+}
+
+// ---- Harness tests (oxide.test) ----
+
+@derive(Copy, Eq, Show)
+enum TestMsg {
+    Action
+}
+
+/// The tiny chat: one column (the chat's flow) whose only child is the
+/// status line under the key "status". The app owns the current state,
+/// as the real chat screen will, and counts action deliveries.
+struct LineApp {
+    state: Option<State>
+    actions: u64 = 0u64
+}
+
+impl oxide.app.App<TestMsg> for LineApp {
+    fn draw(s: LineApp, mut v: ui.View<TestMsg>) {
+        let t = oxide.theme.Theme.dark()
+        let state = s.state
+        let root_st = v.style(ui.Style { bg: .Some(t.surface) })
+        v.col("status_app", ui.Box { style: root_st, w: .Fill, h: .Fill, align: .Start, justify: .Start }) { mut v =>
+            line(mut v, t, "status", state, TestMsg.Action)
+        }
+    }
+
+    fn on_event(mut s: LineApp, ev: oxide.app.Event, mut host: oxide.app.Host) {
+        let _ = s
+        let _ = ev
+        let _ = host
+    }
+
+    fn update(mut s: LineApp, msg: TestMsg, mut cmds: oxide.app.Cmds<TestMsg>) {
+        let _ = cmds
+        match msg {
+            .Action => s.actions += 1u64
+        }
+    }
+}
+
+fn boot(move state: Option<State>) -> (oxide.app.Runtime<LineApp, TestMsg>, oxide.test.Harness<TestMsg>) {
+    let app = LineApp { state }
+    let rt: oxide.app.Runtime<LineApp, TestMsg> = oxide.app.Runtime.new(app, 360.0, 480.0)
+    let harness = oxide.test.Harness.new<TestMsg>(512u64, 360.0, 480.0)
+    (move rt, move harness)
+}
+
+fn line_id() -> ui.Id { ui.Id.root().child("status_app").child("status") }
+
+fn press_at(mut h: oxide.test.Harness<TestMsg>, mut rt: oxide.app.Runtime<LineApp, TestMsg>, id: ui.Id) {
+    let r = h.expect_rect(id)
+    let _ = h.down(mut rt, r.x + r.w / 2.0, r.y + r.h / 2.0)
+    let _ = h.up(mut rt, r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+test "reconnecting renders its words and no action, at the target floor" {
+    let t = oxide.theme.Theme.dark()
+    let (rt, h) = boot(move .Some(.Reconnecting))
+    let _ = h.step(mut rt)
+    assert h.has(line_id())
+    assert h.has(line_id().child("status_text"))
+    assert !h.has(line_id().child("status_action"))
+    assert h.expect_rect(line_id()).h == t.min_target
+}
+
+test "connection lost renders the Retry now button, and pressing it delivers the caller's message" {
+    let (rt, h) = boot(move .Some(.ConnectionLost))
+    let _ = h.step(mut rt)
+    let action = line_id().child("status_action")
+    assert h.has(line_id().child("status_text"))
+    assert h.has(action)
+    assert h.has(action.child("status_action_label"))
+    // The button meets the target floor itself.
+    assert h.expect_rect(action).h == oxide.theme.Theme.dark().min_target
+    press_at(mut h, mut rt, action)
+    assert rt.state.actions == 1u64
+}
+
+test "an error line with Send again renders the button, and pressing it delivers the caller's message" {
+    let (rt, h) = boot(move .Some(.Error { text: "The tool failed", send_again: true }))
+    let _ = h.step(mut rt)
+    let action = line_id().child("status_action")
+    assert h.has(line_id().child("status_text"))
+    assert h.has(action)
+    assert h.has(action.child("status_action_label"))
+    press_at(mut h, mut rt, action)
+    assert rt.state.actions == 1u64
+}
+
+test "an error line without Send again renders no action" {
+    let (rt, h) = boot(move .Some(.Error { text: "Something went wrong", send_again: false }))
+    let _ = h.step(mut rt)
+    assert h.has(line_id())
+    assert h.has(line_id().child("status_text"))
+    assert !h.has(line_id().child("status_action"))
+}
+
+test "no state draws nothing" {
+    let (rt, h) = boot(move .None)
+    let _ = h.step(mut rt)
+    assert !h.has(line_id())
+    assert !h.has(line_id().child("status_text"))
+    assert !h.has(line_id().child("status_action"))
+}
