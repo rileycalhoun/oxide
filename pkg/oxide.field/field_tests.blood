@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Tests for oxide.field: pure token-resolution and masking invariants first, then
+/// oxide.test harness tests over a tiny app with a text field and a password field
+/// whose state lives in the app, as real callers keep it.
+namespace oxide.field
+
+// ---- Pure resolution tests (no rendering) ----
+
+test "geometry and type come from the theme tokens" {
+    let t = oxide.theme.Theme.dark()
+    let p = resolve(t, .None)
+    assert p.height == t.min_target && p.height == 48.0
+    assert p.radius == t.radius_sm
+    assert p.input_font.size_pt == t.body.size_pt
+    assert p.label_font.size_pt == t.secondary.size_pt
+    assert p.error_font.size_pt == t.secondary.size_pt
+    assert p.input_fg == t.text && p.label_fg == t.text
+    assert p.bg == t.surface_raised
+}
+
+test "no error means resting borders and no error line" {
+    let t = oxide.theme.Theme.dark()
+    let p = resolve(t, .None)
+    assert !p.has_error
+    assert p.border == t.border
+    assert p.focus_border == t.accent
+    // An empty error string is no error: the line and the border both stay off.
+    let empty = resolve(t, .Some(""))
+    assert !empty.has_error
+    assert empty.border == t.border && empty.focus_border == t.accent
+}
+
+test "an error recolours both borders and reserves the error line" {
+    let t = oxide.theme.Theme.light()
+    let p = resolve(t, .Some("Email is not a valid address"))
+    assert p.has_error
+    assert p.border == t.error
+    assert p.focus_border == t.error
+    assert p.error_fg == t.error
+    assert p.error_h > 0.0
+}
+
+// ---- Pure masking and translation tests ----
+
+test "obscure masks every character and preserves the character count" {
+    assert obscure("") == ""
+    assert obscure("hunter2") == "•••••••"
+    assert obscure("héllo") == "•••••"
+    assert obscure("a b") == "•••"
+}
+
+test "masked state masks the value and moves the selection to masked coordinates" {
+    let state = ui.TextField { value: "secret", selection: ui.FieldSelection { anchor: 2u64, caret: 4u64 } }
+    let display = masked_state(state)
+    assert display.value == "••••••"
+    // The mask character is three bytes wide: character 2 lands at byte 6.
+    assert display.selection.anchor == 6u64
+    assert display.selection.caret == 12u64
+    // The caller's state is untouched.
+    assert state.value == "secret"
+    assert state.selection.anchor == 2u64
+}
+
+test "translate_change maps a masked selection back to real coordinates" {
+    let change = ui.FieldChange {
+        operation: ui.FieldOperation.Type,
+        selection: ui.FieldSelection { anchor: 18u64, caret: 18u64 },
+        text: "x",
+        time_ns: 7u64,
+        basis: .None,
+    }
+    let real = translate_change("secret", "••••••", change)
+    assert real.selection.anchor == 6u64 && real.selection.caret == 6u64
+    assert real.text == "x" && real.time_ns == 7u64
+    assert real.operation is ui.FieldOperation.Type
+}
+
+// ---- Harness tests (oxide.test) ----
+
+enum TestMsg {
+    Email(ui.FieldChange)
+    Password(ui.FieldChange)
+    ShowError
+    HideError
+}
+
+struct TestApp {
+    email: ui.TextField = ui.TextField {}
+    password: ui.TextField = ui.TextField {}
+    email_error: Option<str> = .None
+    changes: u64 = 0u64
+}
+
+impl oxide.app.App<TestMsg> for TestApp {
+    fn draw(s: TestApp, mut v: ui.View<TestMsg>) {
+        let t = oxide.theme.Theme.dark()
+        let root_st = v.style(ui.Style { bg: .Some(t.surface) })
+        v.col("field_app", ui.Box { style: root_st, w: .Fill, h: .Fill, align: .Start, justify: .Start, gap: 8.0 }) { mut v =>
+            field(mut v, t, "email", "Email", s.email, .Text, s.email_error, |move c| TestMsg.Email(move c))
+            field(mut v, t, "password", "Password", s.password, .Password, .None, |move c| TestMsg.Password(move c))
+        }
+    }
+
+    fn on_event(mut s: TestApp, ev: oxide.app.Event, mut host: oxide.app.Host) {
+        let _ = s
+        let _ = ev
+        let _ = host
+    }
+
+    fn update(mut s: TestApp, msg: TestMsg, mut cmds: oxide.app.Cmds<TestMsg>) {
+        let _ = cmds
+        match msg {
+            .Email(change) => {
+                s.changes += 1u64
+                let _ = s.email.apply_change(change)
+            }
+            .Password(change) => {
+                s.changes += 1u64
+                let _ = s.password.apply_change(change)
+            }
+            .ShowError => { s.email_error = .Some("Email is not a valid address") }
+            .HideError => { s.email_error = .None }
+        }
+    }
+}
+
+fn boot() -> (oxide.app.Runtime<TestApp, TestMsg>, oxide.test.Harness<TestMsg>) {
+    let rt: oxide.app.Runtime<TestApp, TestMsg> = oxide.app.Runtime.new(TestApp {}, 360.0, 480.0)
+    let harness = oxide.test.Harness.new<TestMsg>(512u64, 360.0, 480.0)
+    (move rt, move harness)
+}
+
+fn app_root() -> ui.Id { ui.Id.root().child("field_app") }
+
+fn field_id(key: str) -> ui.Id { app_root().child(key) }
+
+fn tap(mut h: oxide.test.Harness<TestMsg>, mut rt: oxide.app.Runtime<TestApp, TestMsg>, id: ui.Id) {
+    let r = h.expect_rect(id)
+    let cx = r.x + r.w / 2.0
+    let cy = r.y + r.h / 2.0
+    let _ = h.down(mut rt, cx, cy)
+    let _ = h.up(mut rt, cx, cy)
+}
+
+test "harness renders the label and a 48-high entry, with no error line" {
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    let email = field_id("email")
+    assert h.has(email.child("email_label"))
+    let r = h.expect_rect(email.child("email_input"))
+    assert r.h == 48.0
+    assert !h.has(email.child("email_error"))
+    let password = field_id("password")
+    assert h.has(password.child("password_label"))
+    assert h.expect_rect(password.child("password_input")).h == 48.0
+}
+
+test "typing into the text field changes the app value through change messages" {
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    tap(mut h, mut rt, field_id("email").child("email_input"))
+    let _ = h.text_input(mut rt, "a@b.co")
+    assert rt.state.changes >= 1u64
+    assert rt.state.email.value == "a@b.co"
+    let _ = h.key(mut rt, ui.KeyIn.Backspace, ui.Mods {})
+    assert rt.state.email.value == "a@b.c"
+}
+
+test "typing into the password field stores the real value while the display masks it" {
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    tap(mut h, mut rt, field_id("password").child("password_input"))
+    let _ = h.text_input(mut rt, "hunter2")
+    assert rt.state.password.value == "hunter2"
+    // What the component hands the engine to draw is masks only, same length.
+    let display = masked_state(rt.state.password)
+    assert display.value == "•••••••"
+    // Editing continues at the right place after translation: backspace drops
+    // the last real character, not a mask-width slice.
+    let _ = h.key(mut rt, ui.KeyIn.Backspace, ui.Mods {})
+    assert rt.state.password.value == "hunter"
+}
+
+test "the error line appears with its text while an error is set and is absent otherwise" {
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    let email = field_id("email")
+    assert !h.has(email.child("email_error"))
+    let _ = h.dispatch(mut rt, TestMsg.ShowError)
+    assert h.has(email.child("email_error"))
+    let _ = h.dispatch(mut rt, TestMsg.HideError)
+    assert !h.has(email.child("email_error"))
+}
