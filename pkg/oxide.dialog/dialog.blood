@@ -212,7 +212,7 @@ fn actions<Msg>(
 
 /// The confirm form: the caller's title and wording, Cancel, and one action
 /// button in the caller's variant (Primary for a plain confirm, Destructive for
-/// a destructive confirm such as section 29's Block and Remove). Always enabled.
+/// a destructive confirm such as section 36's deletes). Always enabled.
 pub fn confirm<Msg: std.Clone>(
     mut v: ui.View<Msg>,
     t: oxide.theme.Theme,
