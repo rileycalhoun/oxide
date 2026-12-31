@@ -1,0 +1,15 @@
+/// Oxide kit Overlay (Terrarium overhaul stage B): the overlay layer every modal
+/// surface renders into — the two-slot root frame, the shared scrim container,
+/// the anchored popover, and the modal bottom sheet — built on oxide.theme tokens.
+Package {
+    name: "oxide.overlay"
+    version: "0.1.0"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "oxide.theme" }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+    test_deps: [Dep { name: "oxide.app" }, Dep { name: "oxide.test" }]
+}

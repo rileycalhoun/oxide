@@ -21,7 +21,7 @@
 /// is how the defect was proven.
 namespace terrarium
 
-fn hl_root() -> ui.Id { ui.Id.root().child("terrarium_app") }
+fn hl_root() -> ui.Id { ui.Id.root().child("terrarium_root").child("terrarium_app") }
 
 /// One Android-entry tick: route it, fire the app's Tick, apply
 /// the one due response the pump would execute (when `body` is

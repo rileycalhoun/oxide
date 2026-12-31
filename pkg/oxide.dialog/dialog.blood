@@ -15,21 +15,24 @@
 ///
 /// State split: the component owns presentation only. Whether a dialog is open,
 /// which form it takes, the wording, and the safeguard field states all live in
-/// the caller's app state; the caller draws the dialog as the last child of its
-/// root stack (after its content, so the overlay sits on top and fills the
-/// window) only while it is open. Outcomes come back as the caller's
-/// own messages: the cancel message and the confirm message, chosen per call
-/// site. Safeguard field states are caller-owned `ui.TextField`s, exactly as in
-/// oxide.field: changes arrive through the caller's `send` closures and the
-/// caller applies them with `ui.TextField.apply_change`.
+/// the caller's app state; the caller draws the dialog in the overlay slot of
+/// oxide.overlay's `frame` (never as a child of its screen's layout, where it
+/// would reflow the page beneath it) only while it is open. The presentation
+/// itself is built on oxide.overlay's shared scrim, so dismissal is the kit's
+/// one pattern: a press on the scrim outside the panel, Escape, or one of the
+/// dialog's own buttons delivers the cancel message. Outcomes come back as the
+/// caller's own messages: the cancel message and the confirm message, chosen
+/// per call site. Safeguard field states are caller-owned `ui.TextField`s,
+/// exactly as in oxide.field: changes arrive through the caller's `send`
+/// closures and the caller applies them with `ui.TextField.apply_change`.
 ///
 /// Matching is exact: an entry enables the action only while its current value
 /// equals the caller-supplied expected string character for character, case
 /// included, with no trimming. Sections 36 and 29 settle nothing weaker, and a
 /// looser match would let a near-miss name delete an agent.
 ///
-/// Focus, as far as Blood v0.0.22's ui allows: the scrim is a full-viewport
-/// overlay container with `blocks_input`, and the engine's authority admission
+/// Focus, as far as Blood v0.0.22's ui allows: the shared overlay scrim is a
+/// full-viewport overlay container with `blocks_input`, and the engine's authority admission
 /// scopes pointer hits and focus-owned key bindings to the topmost overlay, so
 /// the app beneath is inert while the dialog is open. Inside the panel, draw
 /// order is focus order (entry if any, then Cancel, then the action) and Tab /
@@ -74,7 +77,6 @@ priv const PANEL_MAX_W: f32 = 520.0
 /// Paint, geometry, and type for the dialog chrome, resolved from theme tokens.
 /// Kept as plain data so tests can assert the token mapping without rendering.
 pub struct Paint {
-    pub scrim: ui.Color
     pub panel_bg: ui.Color
     pub radius: f32
     pub pad: f32
@@ -86,12 +88,11 @@ pub struct Paint {
     pub body_fg: ui.Color
 }
 
-/// Resolve the dialog chrome from `t`'s tokens: the theme scrim over the app, a
-/// raised-surface panel at the medium radius, the title step for the title, and
-/// the body step for the wording.
+/// Resolve the dialog chrome from `t`'s tokens: a raised-surface panel at the
+/// medium radius, the title step for the title, and the body step for the
+/// wording. The scrim is oxide.overlay's, resolved there from the same theme.
 pub fn resolve(t: oxide.theme.Theme) -> Paint {
     Paint {
-        scrim: t.scrim,
         panel_bg: t.surface_raised,
         radius: t.radius_md,
         pad: t.space_lg,
@@ -138,18 +139,6 @@ pub fn focus_target(root: ui.Id, key: str, entry_key: Option<str>) -> ui.Id {
         .Some(ek) => panel.child(ek).child(std.text.concat(ek, "_input"))
         .None => panel.child(std.text.concat(key, "_actions")).child(std.text.concat(key, "_cancel"))
     }
-}
-
-/// The scrim style shared by the three forms: the theme scrim colour, an
-/// overlay that blocks input to the app beneath, and one large spacing step of
-/// margin around the panel.
-fn scrim_style<Msg>(mut v: ui.View<Msg>, t: oxide.theme.Theme, p: Paint) -> ui.StyleId {
-    v.style(ui.Style {
-        bg: .Some(p.scrim),
-        overlay: true,
-        blocks_input: true,
-        pad: ui.Insets.all(t.space_lg),
-    })
 }
 
 /// The panel style shared by the three forms: raised surface, medium radius,
@@ -220,20 +209,15 @@ pub fn confirm<Msg: std.Clone>(
     move on_confirm: Msg,
 ) {
     let p = resolve(t)
-    let scrim_st = scrim_style(mut v, t, p)
-    // The layout closure works from a clone of `key`: a closure may not capture a
-    // value that is also passed as a direct argument of the same call.
-    let inner_key = key.clone()
-    v.col(key, ui.Box { style: scrim_st, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-        let panel_st = panel_style(mut v, p)
-        let panel_key = std.text.concat(inner_key, "_panel")
-        v.col(panel_key, ui.Box { style: panel_st, w: .Fill, h: .Hug, max_w: PANEL_MAX_W, gap: p.gap }) { mut v =>
-            v.describe_dialog()
-            v.key(ui.KeyIn.Escape, ui.Mods {}, on_cancel.clone())
-            heading(mut v, p, inner_key, spec)
-            actions(mut v, t, inner_key, spec, variant, true, on_cancel, on_confirm)
-        }
-    }
+    let scrim = oxide.overlay.open_scrim(mut v, t, key, ui.Insets.all(t.space_lg), .Center, .Center, on_cancel.clone())
+    let panel_st = panel_style(mut v, p)
+    let panel_key = std.text.concat(key, "_panel")
+    let panel = v.open_col(panel_key, ui.Box { style: panel_st, w: .Fill, h: .Hug, max_w: PANEL_MAX_W, gap: p.gap })
+    v.describe_dialog()
+    heading(mut v, p, key, spec)
+    actions(mut v, t, key, spec, variant, true, on_cancel, on_confirm)
+    v.end(move panel)
+    v.end(move scrim)
 }
 
 /// The safeguard form: the full destructive wording, one entry the user must
@@ -251,20 +235,17 @@ pub fn safeguard<Msg: std.Clone>(
 ) {
     let p = resolve(t)
     let enabled = matches(entry.state.value, entry.expected)
-    let scrim_st = scrim_style(mut v, t, p)
-    let inner_key = key.clone()
-    v.col(key, ui.Box { style: scrim_st, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-        let panel_st = panel_style(mut v, p)
-        let panel_key = std.text.concat(inner_key, "_panel")
-        v.col(panel_key, ui.Box { style: panel_st, w: .Fill, h: .Hug, max_w: PANEL_MAX_W, gap: p.gap }) { mut v =>
-            v.describe_dialog()
-            v.key(ui.KeyIn.Escape, ui.Mods {}, on_cancel.clone())
-            heading(mut v, p, inner_key, spec)
-            let field_key = std.text.concat(inner_key, "_field")
-            oxide.field.safeguard_field(mut v, t, field_key, entry.label, entry.state, entry.variant, .None, send)
-            actions(mut v, t, inner_key, spec, .Destructive, enabled, on_cancel, on_confirm)
-        }
-    }
+    let scrim = oxide.overlay.open_scrim(mut v, t, key, ui.Insets.all(t.space_lg), .Center, .Center, on_cancel.clone())
+    let panel_st = panel_style(mut v, p)
+    let panel_key = std.text.concat(key, "_panel")
+    let panel = v.open_col(panel_key, ui.Box { style: panel_st, w: .Fill, h: .Hug, max_w: PANEL_MAX_W, gap: p.gap })
+    v.describe_dialog()
+    heading(mut v, p, key, spec)
+    let field_key = std.text.concat(key, "_field")
+    oxide.field.safeguard_field(mut v, t, field_key, entry.label, entry.state, entry.variant, .None, send)
+    actions(mut v, t, key, spec, .Destructive, enabled, on_cancel, on_confirm)
+    v.end(move panel)
+    v.end(move scrim)
 }
 
 /// The account safeguard form (section 36): password re-entry plus the account
@@ -284,20 +265,17 @@ pub fn safeguard_account<Msg: std.Clone>(
 ) {
     let p = resolve(t)
     let enabled = matches(password.state.value, password.expected) && matches(name.state.value, name.expected)
-    let scrim_st = scrim_style(mut v, t, p)
-    let inner_key = key.clone()
-    v.col(key, ui.Box { style: scrim_st, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-        let panel_st = panel_style(mut v, p)
-        let panel_key = std.text.concat(inner_key, "_panel")
-        v.col(panel_key, ui.Box { style: panel_st, w: .Fill, h: .Hug, max_w: PANEL_MAX_W, gap: p.gap }) { mut v =>
-            v.describe_dialog()
-            v.key(ui.KeyIn.Escape, ui.Mods {}, on_cancel.clone())
-            heading(mut v, p, inner_key, spec)
-            let password_key = std.text.concat(inner_key, "_password")
-            oxide.field.safeguard_field(mut v, t, password_key, password.label, password.state, password.variant, .None, password_send)
-            let name_key = std.text.concat(inner_key, "_name")
-            oxide.field.safeguard_field(mut v, t, name_key, name.label, name.state, name.variant, .None, name_send)
-            actions(mut v, t, inner_key, spec, .Destructive, enabled, on_cancel, on_confirm)
-        }
-    }
+    let scrim = oxide.overlay.open_scrim(mut v, t, key, ui.Insets.all(t.space_lg), .Center, .Center, on_cancel.clone())
+    let panel_st = panel_style(mut v, p)
+    let panel_key = std.text.concat(key, "_panel")
+    let panel = v.open_col(panel_key, ui.Box { style: panel_st, w: .Fill, h: .Hug, max_w: PANEL_MAX_W, gap: p.gap })
+    v.describe_dialog()
+    heading(mut v, p, key, spec)
+    let password_key = std.text.concat(key, "_password")
+    oxide.field.safeguard_field(mut v, t, password_key, password.label, password.state, password.variant, .None, password_send)
+    let name_key = std.text.concat(key, "_name")
+    oxide.field.safeguard_field(mut v, t, name_key, name.label, name.state, name.variant, .None, name_send)
+    actions(mut v, t, key, spec, .Destructive, enabled, on_cancel, on_confirm)
+    v.end(move panel)
+    v.end(move scrim)
 }

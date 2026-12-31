@@ -213,7 +213,7 @@ pub fn TerrariumApp.new() -> TerrariumApp {
 
 // ---- Element ids ----
 
-fn root_id() -> ui.Id { ui.Id.root().child("terrarium_app") }
+fn root_id() -> ui.Id { ui.Id.root().child("terrarium_root").child("terrarium_app") }
 
 fn signin_id() -> ui.Id { root_id().child("signin") }
 
@@ -922,27 +922,40 @@ impl oxide.app.App<Msg> for TerrariumApp {
 // ---- Draw ----
 
 fn app_draw(s: TerrariumApp, mut v: ui.View<Msg>) {
-    let t = s.theme
-    let root_st = v.style(ui.Style { bg: .Some(t.surface) })
-    v.col("terrarium_app", ui.Box { style: root_st, w: .Fill, h: .Fill, align: .Start, justify: .Start }) { mut v =>
-        if s.blocked is .Some(message) {
-            draw_blocked(mut v, t, message)
-        } else {
-            oxide.nav.back(mut v, oxide.nav.Stack.can_pop(s.nav), Msg.Back)
-            match oxide.nav.Stack.current(s.nav) {
-                .SignIn => draw_signin(s, mut v, t),
-                .AgentList => draw_agents(s, mut v, t),
-                .Chat { .. } => draw_chat(s, mut v, t),
-            }
-            if s.overflow_open {
-                let items: Vec<oxide.appbar.Item<Msg>> = [oxide.appbar.Item<Msg> { label: "Sign out", msg: Msg.SignOut }]
-                oxide.appbar.menu(mut v, t, "home_menu", s.insets, items, Msg.OverflowToggle)
-            }
-            if s.hire_open {
-                draw_hire(s, mut v, t)
+    // The screen and its overlays are separate layers of oxide.overlay's
+    // frame: the overflow menu and the hire dialog draw in the overlay slot,
+    // never as children of the screen's column, so opening either one cannot
+    // reflow the page beneath it (the overhaul's first overlay rule).
+    oxide.overlay.frame(mut v, "terrarium_root", { mut v =>
+        let t = s.theme
+        let root_st = v.style(ui.Style { bg: .Some(t.surface) })
+        v.col("terrarium_app", ui.Box { style: root_st, w: .Fill, h: .Fill, align: .Start, justify: .Start }) { mut v =>
+            if s.blocked is .Some(message) {
+                draw_blocked(mut v, t, message)
+            } else {
+                oxide.nav.back(mut v, oxide.nav.Stack.can_pop(s.nav), Msg.Back)
+                match oxide.nav.Stack.current(s.nav) {
+                    .SignIn => draw_signin(s, mut v, t),
+                    .AgentList => draw_agents(s, mut v, t),
+                    .Chat { .. } => draw_chat(s, mut v, t),
+                }
             }
         }
-    }
+    }, { mut v =>
+        let t = s.theme
+        match s.blocked {
+            .Some(_) => {}
+            .None => {
+                if s.overflow_open {
+                    let items: Vec<oxide.appbar.Item<Msg>> = [oxide.appbar.Item<Msg> { label: "Sign out", msg: Msg.SignOut }]
+                    oxide.appbar.menu(mut v, t, "home_menu", s.insets, items, Msg.OverflowToggle)
+                }
+                if s.hire_open {
+                    draw_hire(s, mut v, t)
+                }
+            }
+        }
+    })
 }
 
 /// The minimum-version block: a full-screen state with one plain
