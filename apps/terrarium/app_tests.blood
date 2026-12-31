@@ -263,6 +263,19 @@ test "the sign-in screen renders the login form, and create adds the invite fiel
     assert h.has(root().child("signin").child("auth_submit"))
 }
 
+test "a host top inset moves the sign-in title below the status bar" {
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    let title = root().child("signin").child("signin_title")
+    let plain = h.expect_rect(title)
+    // The Android entry writes the host's edges into state.insets
+    // (EV_EDGES); the next frame must clear the title by that much.
+    rt.state.insets = ui.Insets { left: 0.0, top: 24.0, right: 0.0, bottom: 0.0 }
+    settle(mut h, mut rt)
+    let pushed = h.expect_rect(title)
+    assert pushed.y == plain.y + 24.0
+}
+
 test "login success stores the token, drops the password, resets to the list, and fetches it" {
     let (rt, h) = boot()
     let _ = h.step(mut rt)
