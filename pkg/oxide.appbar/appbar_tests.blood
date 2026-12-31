@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Riley Calhoun
 /// Tests for oxide.appbar: pure token/inset resolution first, then oxide.test
-/// harness tests over a tiny app whose bar state (host insets, whether the menu
-/// is open) lives in the app, as real callers keep it. The app draws through
-/// oxide.overlay's frame, the screen in one slot and the menu in the overlay
-/// slot, and one test pins the overlay rule for the menu: the bar's elements
-/// keep exactly their rects while the menu is open. Selecting a menu item
-/// closes the menu in the app's update, the documented caller pattern.
+/// harness tests over a tiny app whose bar state (host insets, the account
+/// initial, whether the popover is open) lives in the app, as real callers
+/// keep it. The app draws through oxide.overlay's frame, the screen in one
+/// slot and its own account popover (built on oxide.overlay's popover with
+/// this package's resolved item paint) in the overlay slot, and one test
+/// pins the overlay rule for the popover: the bar's elements keep exactly
+/// their rects while it is open.
 namespace oxide.appbar
 
 // ---- Pure resolution tests (no rendering) ----
@@ -22,13 +23,17 @@ test "bar geometry resolves from the theme tokens with zero insets" {
     assert p.title_fg == t.text && p.bg == t.background
     assert p.menu_top == p.bar_h + t.space_sm
     assert p.item_h == t.min_target
-    // Menu item text follows the button step rule (one step below body).
+    // Popover item text follows the button step rule (one step below body).
     assert p.item_font.size_pt == t.secondary.size_pt
     let btn = oxide.button.resolve(t, .Secondary, true)
     assert p.item_hover_bg == btn.hover_bg && p.item_pressed_bg == btn.pressed_bg
+    // The account button is a circle at the target floor, initial at body
+    // size and medium weight.
+    assert p.account_radius == t.min_target / 2.0
+    assert p.account_font.size_pt == t.body.size_pt && p.account_font.face == ui.FACE_MEDIUM
 }
 
-test "host insets shift the bar geometry and the menu offset" {
+test "host insets shift the bar geometry and the popover offset" {
     let t = oxide.theme.Theme.dark()
     let p = resolve(t, ui.Insets { left: 10.0, top: 24.0, right: 6.0, bottom: 0.0 })
     assert p.pad_top == 24.0
@@ -43,29 +48,26 @@ test "host insets shift the bar geometry and the menu offset" {
 @derive(Copy)
 enum TestMsg {
     Action
-    Overflow
+    Account
     Close
-    PickA
-    PickB
+    Pick
 }
 
-@derive(Copy)
 struct TestApp {
     insets: ui.Insets = ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 }
-    menu_open: bool = false
+    account: Option<str> = .Some("R")
+    popover_open: bool = false
     actions: u64 = 0u64
+    accounts: u64 = 0u64
     closes: u64 = 0u64
-    picks_a: u64 = 0u64
-    picks_b: u64 = 0u64
+    picks: u64 = 0u64
 }
 
 fn app_root() -> ui.Id { ui.Id.root().child("bar_app") }
 
 fn bar_id() -> ui.Id { app_root().child("content").child("bar") }
 
-fn menu_id() -> ui.Id { app_root().child("menu") }
-
-fn panel() -> ui.Id { menu_id().child("menu_panel") }
+fn panel() -> ui.Id { app_root().child("menu").child("menu_panel") }
 
 impl oxide.app.App<TestMsg> for TestApp {
     fn draw(s: TestApp, mut v: ui.View<TestMsg>) {
@@ -74,15 +76,29 @@ impl oxide.app.App<TestMsg> for TestApp {
             let root_st = v.style(ui.Style { bg: .Some(t.surface) })
             v.col("content", ui.Box { style: root_st, w: .Fill, h: .Fill, align: .Start, justify: .Start }) { mut v =>
                 let action = Action { label: "Hire an agent", variant: .Primary, msg: TestMsg.Action }
-                bar(mut v, t, "bar", "Agents", s.insets, .Some(action), TestMsg.Overflow)
+                bar(mut v, t, "bar", "Agents", s.insets, .Some(action), s.account, TestMsg.Account)
             }
         }, { mut v =>
-            if s.menu_open {
-                let items: Vec<Item<TestMsg>> = [
-                    Item { label: "Settings", msg: TestMsg.PickA },
-                    Item { label: "Sign out", msg: TestMsg.PickB },
-                ]
-                menu(mut v, t, "menu", s.insets, move items, TestMsg.Close)
+            if s.popover_open {
+                let p = resolve(t, s.insets)
+                let panel = oxide.overlay.open_popover(mut v, t, "menu", p.menu_top, s.insets, 200.0, t.space_sm, TestMsg.Close)
+                let item_st = v.style(ui.Style {
+                    hover_bg: .Some(p.item_hover_bg),
+                    pressed_bg: .Some(p.item_pressed_bg),
+                    radius: t.radius_sm,
+                    pad: ui.Insets { left: t.space_md, top: 0.0, right: t.space_md, bottom: 0.0 },
+                    clip_children: true,
+                })
+                let text_st = v.style(ui.Style {
+                    color: .Some(p.item_fg),
+                    font: p.item_font,
+                    clip_children: true,
+                })
+                v.row("menu_row", ui.Box { style: item_st, w: .Fill, h: .Fixed { pt: p.item_h }, align: .Center }) { mut v =>
+                    v.text_box("menu_row_label", "Sign out", .Fill, .Fixed { pt: p.item_text_h }, text_st)
+                }
+                v.on_click(TestMsg.Pick)
+                oxide.overlay.close_panel(mut v, move panel)
             }
         })
     }
@@ -97,18 +113,17 @@ impl oxide.app.App<TestMsg> for TestApp {
         let _ = cmds
         match msg {
             .Action => { s.actions += 1u64 }
-            .Overflow => { s.menu_open = true }
+            .Account => {
+                s.accounts += 1u64
+                s.popover_open = true
+            }
             .Close => {
                 s.closes += 1u64
-                s.menu_open = false
+                s.popover_open = false
             }
-            .PickA => {
-                s.picks_a += 1u64
-                s.menu_open = false
-            }
-            .PickB => {
-                s.picks_b += 1u64
-                s.menu_open = false
+            .Pick => {
+                s.picks += 1u64
+                s.popover_open = false
             }
         }
     }
@@ -131,90 +146,111 @@ fn press(mut h: oxide.test.Harness<TestMsg>, mut rt: oxide.app.Runtime<TestApp, 
     let _ = h.up(mut rt, cx, cy)
 }
 
-test "title, action, and overflow render at the target floor and the action delivers" {
+test "title, action, and account render at the target floor and both deliver" {
     let (rt, h) = boot(no_insets())
     let _ = h.step(mut rt)
     assert h.has(bar_id().child("bar_title"))
     let action = h.expect_rect(bar_id().child("bar_action"))
-    let overflow = h.expect_rect(bar_id().child("bar_overflow"))
-    assert action.h == 48.0 && overflow.h == 48.0
+    let account = h.expect_rect(bar_id().child("bar_account"))
+    assert action.h == 48.0
+    // The account button is a 48 square at the bar's right edge, inside the
+    // screen margin, carrying the initial.
+    assert account.w == 48.0 && account.h == 48.0
+    assert account.x + account.w == 360.0 - 20.0
+    assert h.has(bar_id().child("bar_account").child("bar_account_initial"))
     press(mut h, mut rt, bar_id().child("bar_action"))
     assert rt.state.actions == 1u64
+    press(mut h, mut rt, bar_id().child("bar_account"))
+    assert rt.state.accounts == 1u64
 }
 
-test "the overflow button opens the menu with the caller's items" {
+test "with no initial the account button falls back to the overflow glyph" {
+    let app = TestApp { insets: no_insets(), account: .None }
+    let rt: oxide.app.Runtime<TestApp, TestMsg> = oxide.app.Runtime.new(app, 360.0, 480.0)
+    let h = oxide.test.Harness.new<TestMsg>(512u64, 360.0, 480.0)
+    let _ = h.step(mut rt)
+    assert h.has(bar_id().child("bar_account").child("bar_account_icon"))
+    assert !h.has(bar_id().child("bar_account").child("bar_account_initial"))
+}
+
+test "the account button opens the popover anchored below the bar" {
     let (rt, h) = boot(no_insets())
     let _ = h.step(mut rt)
-    press(mut h, mut rt, bar_id().child("bar_overflow"))
-    assert h.has(panel())
-    let a = h.expect_rect(panel().child("menu_item_0"))
-    let b = h.expect_rect(panel().child("menu_item_1"))
-    assert a.h == 48.0 && b.h == 48.0
-    assert h.has(panel().child("menu_item_0").child("menu_item_0_label"))
-    assert h.has(panel().child("menu_item_1").child("menu_item_1_label"))
+    let account = h.expect_rect(bar_id().child("bar_account"))
+    press(mut h, mut rt, bar_id().child("bar_account"))
+    let p = h.expect_rect(panel())
+    // Anchored directly beneath the account button: the panel's top is the
+    // bar's bottom edge plus the small gap, at or below the button's
+    // bottom, and its right edge sits inside the right screen margin.
+    let t = oxide.theme.Theme.dark()
+    assert p.y == t.min_target + t.space_sm + t.space_sm
+    assert p.y >= account.y + account.h
+    assert p.x + p.w == 360.0 - 20.0
+    let row = h.expect_rect(panel().child("menu_row"))
+    assert row.h == 48.0
 }
 
-test "opening the menu does not move the bar or its elements" {
+test "opening the popover does not move the bar or its elements" {
     let (rt0, h0) = boot(no_insets())
     let _ = h0.step(mut rt0)
     let (rt1, h1) = boot(no_insets())
     let _ = h1.step(mut rt1)
-    press(mut h1, mut rt1, bar_id().child("bar_overflow"))
+    press(mut h1, mut rt1, bar_id().child("bar_account"))
     assert h1.has(panel())
-    // The overlay rule, pinned for the menu: every bar element keeps its
-    // exact rect from the closed frame.
-    for id in [bar_id(), bar_id().child("bar_title"), bar_id().child("bar_action"), bar_id().child("bar_overflow")] {
+    // The overlay rule, pinned for the popover: every bar element keeps
+    // its exact rect from the closed frame.
+    for id in [bar_id(), bar_id().child("bar_title"), bar_id().child("bar_action"), bar_id().child("bar_account")] {
         let a = h0.expect_rect(id)
         let b = h1.expect_rect(id)
         assert a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h
     }
 }
 
-test "selecting an item delivers its message and the caller closes the menu" {
+test "selecting the popover row delivers its message and the caller closes it" {
     let (rt, h) = boot(no_insets())
     let _ = h.step(mut rt)
-    press(mut h, mut rt, bar_id().child("bar_overflow"))
-    press(mut h, mut rt, panel().child("menu_item_1"))
-    assert rt.state.picks_b == 1u64 && rt.state.picks_a == 0u64
-    // The item press is the item's alone: it must not also land as a scrim press.
+    press(mut h, mut rt, bar_id().child("bar_account"))
+    press(mut h, mut rt, panel().child("menu_row"))
+    assert rt.state.picks == 1u64
+    // The row press is the row's alone: it must not also land as a scrim press.
     assert rt.state.closes == 0u64
     assert !h.has(panel())
 }
 
-test "Escape closes the menu without delivering an item message" {
+test "Escape closes the popover without delivering its row's message" {
     let (rt, h) = boot(no_insets())
     let _ = h.step(mut rt)
-    press(mut h, mut rt, bar_id().child("bar_overflow"))
+    press(mut h, mut rt, bar_id().child("bar_account"))
     assert h.has(panel())
     let _ = h.key(mut rt, ui.KeyIn.Escape, ui.Mods {})
     assert rt.state.closes == 1u64
-    assert rt.state.picks_a == 0u64 && rt.state.picks_b == 0u64
+    assert rt.state.picks == 0u64
     assert !h.has(panel())
 }
 
-test "a press on the scrim closes the menu" {
+test "a press on the scrim closes the popover" {
     let (rt, h) = boot(no_insets())
     let _ = h.step(mut rt)
-    press(mut h, mut rt, bar_id().child("bar_overflow"))
+    press(mut h, mut rt, bar_id().child("bar_account"))
     assert h.has(panel())
     // Bottom-left corner: on the scrim, far from the panel at the top right.
     let _ = h.down(mut rt, 8.0, 472.0)
     let _ = h.up(mut rt, 8.0, 472.0)
     assert rt.state.closes == 1u64
-    assert rt.state.picks_a == 0u64 && rt.state.picks_b == 0u64
+    assert rt.state.picks == 0u64
     assert !h.has(panel())
 }
 
 test "a top inset pushes the bar content down by that amount" {
     let (rt0, h0) = boot(no_insets())
     let _ = h0.step(mut rt0)
-    let plain = h0.expect_rect(bar_id().child("bar_overflow"))
+    let plain = h0.expect_rect(bar_id().child("bar_account"))
     assert plain.y == 0.0
     assert h0.expect_rect(bar_id()).h == 48.0 + 8.0
     let inset = ui.Insets { left: 0.0, top: 24.0, right: 0.0, bottom: 0.0 }
     let (rt1, h1) = boot(inset)
     let _ = h1.step(mut rt1)
-    let pushed = h1.expect_rect(bar_id().child("bar_overflow"))
+    let pushed = h1.expect_rect(bar_id().child("bar_account"))
     assert pushed.y == 24.0
     assert h1.expect_rect(bar_id()).h == 24.0 + 48.0 + 8.0
 }

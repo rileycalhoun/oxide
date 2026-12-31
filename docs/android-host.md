@@ -37,11 +37,20 @@ NativeActivity host and a small JNI bridge. Kotlin is never used for terminal/ap
   ui.android.Editor per editable value — the composer plus the sign-in and hire form fields,
   matched to the focused field by the app's published field ids; a composer edit becomes
   Msg.DraftChanged and a form edit becomes that field's own change message built by
-  terrarium.editor_field_change — presents on tick via
+  terrarium.editor_field_change — the editors carry the fields' keyboard actions (the
+  email editor's Next tabs to the password field, the password and hire editors' Done
+  hides the keyboard, and the host answers both itself), the hire editor carries the
+  "Atlas" placeholder, and the password editor's flavour follows the app's
+  password-visibility state so a shown password is served a plain-text editor —
+  presents on tick via
   step/overlay/show, and reports REQ_BACK while the nav stack can pop), with its own
   byte-identical copy of the vendored C host (see VENDORED.md for why it cannot be shared).
   Its thin Kotlin host is hosts/android/kotlin/com/rileycalhoun/oxide/terrarium/MainActivity.kt
-  (loads the library, hosts one BloodView edge-to-edge; no app logic), and its manifest is
+  (loads the library, hosts one BloodView edge-to-edge, and settles the system bars'
+  appearance — light status-bar and navigation-bar icons on the app's near-black
+  background, the status bar through BloodView's setter and the navigation bar on the
+  window, since BloodView's appearance mask covers the status bar only; no app logic),
+  and its manifest is
   hosts/android/AndroidManifestTerrarium.xml (package com.rileycalhoun.terrarium; predictive
   back stays enabled, unlike the terminal manifest).
 - hosts/android/AndroidManifest.xml — uses Theme.Material.NoActionBar (never Fullscreen) so

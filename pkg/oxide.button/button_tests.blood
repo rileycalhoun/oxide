@@ -82,6 +82,7 @@ impl oxide.app.App<TestMsg> for TestApp {
             button(mut v, t, "btn_destructive", "Delete", .None, .Destructive, true, TestMsg.Tap(3u64))
             button(mut v, t, "btn_icon", "Retry", .Some("↻"), .Secondary, true, TestMsg.Tap(4u64))
             button(mut v, t, "btn_disabled", "Send (offline)", .None, .Primary, false, TestMsg.Tap(5u64))
+            button_fill(mut v, t, "btn_fill", "Continue", .None, .Primary, true, TestMsg.Tap(6u64))
         }
     }
 
@@ -143,6 +144,19 @@ test "press on an enabled button delivers its message" {
     assert rt.state.taps == 1u64 && rt.state.last == 1u64
     press(mut h, mut rt, app_root().child("btn_destructive"))
     assert rt.state.taps == 2u64 && rt.state.last == 3u64
+}
+
+test "the fill form stretches to the container's width at the same height" {
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    let fill = h.expect_rect(app_root().child("btn_fill"))
+    // The column offers the full 360-wide window; the hug form beside it
+    // (btn_primary) stays as wide as its label.
+    assert fill.w == 360.0 && fill.h == 48.0
+    let hug = h.expect_rect(app_root().child("btn_primary"))
+    assert hug.w < fill.w
+    press(mut h, mut rt, app_root().child("btn_fill"))
+    assert rt.state.taps == 1u64 && rt.state.last == 6u64
 }
 
 test "press on a disabled button delivers nothing" {

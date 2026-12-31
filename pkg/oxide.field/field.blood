@@ -21,6 +21,17 @@
 /// from masked-text coordinates back to real-text coordinates inside the `send`
 /// wrapper, so callers apply password changes exactly like text changes and their
 /// stored value is always the real text.
+///
+/// `field_with` is the extended form: it adds a trailing action — one icon
+/// button inside the entry's trailing edge (the password visibility toggle is
+/// the caller that needs it) — drawn over the entry in a stack so the entry
+/// keeps its own chrome and focus outline, with the entry's text padded clear
+/// of the button. The action's accessible name is its `label`, never the
+/// glyph. Blood v0.0.28's `ui.View.text_field` takes one string that serves as
+/// both the entry's accessible label and its empty-field hint, so this
+/// component offers no separate placeholder: a caller that needs a distinct
+/// hint (the hire sheet's "Atlas") carries it on the platform editor it
+/// serves the field through, not here.
 namespace oxide.field
 
 /// The two settled field kinds. There is no other variant axis.
@@ -32,6 +43,21 @@ pub enum Variant {
 
 /// The character a password field shows in place of each real character.
 pub const MASK: str = "•"
+
+/// A trailing action for `field_with`: an icon button at the entry's
+/// trailing edge. `glyph` is an engine icon symbol name (see
+/// `ui.View.icon`); `label` is the button's accessible name, which is
+/// also how its state is told — the caller supplies the label for the
+/// state it is in (the password toggle's "Show password" and
+/// "Hide password"). A press delivers `msg`; the action is drawn over
+/// the entry, so the caller keeps the field's focus where it is (the
+/// Terrarium app's toggle answers its press by re-issuing focus to
+/// the field, which is already mounted).
+pub struct Trailing<Msg> {
+    pub glyph: str
+    pub label: str
+    pub msg: Msg
+}
 
 /// Paint, geometry, and type for one field, resolved from theme tokens. Kept as
 /// plain data so tests can assert the token mapping without rendering a frame.
@@ -57,6 +83,13 @@ pub struct Paint {
     pub error_font: ui.Font
     pub error_h: f32
     pub has_error: bool
+    // The trailing action's icon tint and press feedback: the muted ink at
+    // rest, and the same tonal washes oxide.button's Secondary resolves
+    // (this package does not depend on oxide.button, so the two mixes are
+    // resolved here from the same tokens).
+    pub action_fg: ui.Color
+    pub action_hover_bg: ui.Color
+    pub action_pressed_bg: ui.Color
 }
 
 /// Resolve a field's paint from `t`'s tokens. An error that is present and
@@ -103,6 +136,9 @@ fn resolve_with(t: oxide.theme.Theme, error: Option<str>, guarded: bool) -> Pain
         error_font: t.font(t.secondary),
         error_h: t.secondary.size_pt * t.secondary.line_height,
         has_error,
+        action_fg: t.muted_text,
+        action_hover_bg: ui.Color.mix_srgb(t.surface_raised, t.text, 0.08),
+        action_pressed_bg: ui.Color.mix_srgb(t.surface_raised, t.text, 0.16),
     }
 }
 
@@ -204,7 +240,27 @@ pub fn field<Msg>(
     error: Option<str>,
     send: |move ui.FieldChange| -> Msg,
 ) {
-    draw_field(mut v, t, key, label, state, variant, error, send, resolve(t, error))
+    draw_field(mut v, t, key, label, state, variant, error, send, resolve(t, error), .None)
+}
+
+/// Draw one form field with a trailing action (see `Trailing`): the entry
+/// keeps its own draw, and the action is stacked over its trailing edge
+/// inside a `"<key>_entry"` stack, so the entry element becomes
+/// `"<key>_entry/<key>_input"` and the action button is
+/// `"<key>_entry/<key>_action_area/<key>_action"` (its icon
+/// `"<key>_action_icon"` under the button). Everything else is `field`'s.
+pub fn field_with<Msg>(
+    mut v: ui.View<Msg>,
+    t: oxide.theme.Theme,
+    key: str,
+    label: str,
+    state: ui.TextField,
+    variant: Variant,
+    error: Option<str>,
+    send: |move ui.FieldChange| -> Msg,
+    move trailing: Trailing<Msg>,
+) {
+    draw_field(mut v, t, key, label, state, variant, error, send, resolve(t, error), .Some(trailing))
 }
 
 /// Draw the safeguard form of the field (oxide.dialog's exact-match entries):
@@ -220,7 +276,7 @@ pub fn safeguard_field<Msg>(
     error: Option<str>,
     send: |move ui.FieldChange| -> Msg,
 ) {
-    draw_field(mut v, t, key, label, state, variant, error, send, resolve_safeguard(t, error))
+    draw_field(mut v, t, key, label, state, variant, error, send, resolve_safeguard(t, error), .None)
 }
 
 fn draw_field<Msg>(
@@ -233,7 +289,16 @@ fn draw_field<Msg>(
     error: Option<str>,
     send: |move ui.FieldChange| -> Msg,
     p: Paint,
+    move trailing: Option<Trailing<Msg>>,
 ) {
+    // The trailing action is taken apart here, while `trailing` is still an
+    // owned parameter: inside the container closures below, a captured
+    // struct's fields can only be borrowed, and the action's message must
+    // move into its click binding.
+    let trailing_parts: Option<(str, str, Msg)> = match move trailing {
+        .Some(tr) => .Some((tr.glyph, tr.label, tr.msg)),
+        .None => .None,
+    }
     v.col(key, ui.Box { w: .Fill, h: .Hug, gap: t.space_xs }) { mut v =>
         let label_st = v.style(ui.Style {
             color: .Some(p.label_fg),
@@ -242,33 +307,29 @@ fn draw_field<Msg>(
         })
         let lk = std.text.concat(key, "_label")
         v.text_box(lk, label, .Fill, .Fixed { pt: p.label_h }, label_st)
-        let input_key = std.text.concat(key, "_input")
-        let fid = v.scope_id().child(input_key)
-        let field_st = v.style(ui.Style {
-            bg: .Some(p.bg),
-            border: p.border,
-            pressed_border: .Some(p.focus_border),
-            border_w: 1.0,
-            radius: p.radius,
-            pad: ui.Insets.xy(t.space_md, t.space_sm),
-            color: .Some(p.input_fg),
-            font: p.input_font,
-            focus_for: fid,
-            clip_children: true,
-        })
-        let spec = ui.FieldSpec {
-            w: .Fill,
-            h: .Fixed { pt: p.height },
-            font: .Some(p.input_font),
-            style: field_st,
-        }
-        match variant {
-            .Text => v.text_field(input_key, label, state, spec, send),
-            .Password => {
-                let display = masked_state(state)
-                let real = state.value.clone()
-                let masked = display.value.clone()
-                v.text_field(input_key, label, display, spec, |move c| send(translate_change(real, masked, move c)))
+        match trailing_parts {
+            .None => draw_entry(mut v, t, key, label, state, variant, send, p, false),
+            .Some(parts) => {
+                let (glyph, action_label, action_msg) = parts
+                let entry_key = std.text.concat(key, "_entry")
+                v.stack(entry_key, ui.Box { w: .Fill, h: .Fixed { pt: p.height } }) { mut v =>
+                    draw_entry(mut v, t, key, label, state, variant, send, p, true)
+                    let area_key = std.text.concat(key, "_action_area")
+                    v.row(area_key, ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End }) { mut v =>
+                        let action_key = std.text.concat(key, "_action")
+                        let action_st = v.style(ui.Style {
+                            hover_bg: .Some(p.action_hover_bg),
+                            pressed_bg: .Some(p.action_pressed_bg),
+                            radius: t.radius_sm,
+                        })
+                        v.row(action_key, ui.Box { style: action_st, w: .Fixed { pt: t.min_target }, h: .Fixed { pt: t.min_target }, align: .Center, justify: .Center }) { mut v =>
+                            let icon_key = std.text.concat(key, "_action_icon")
+                            v.icon(icon_key, glyph, ui.Size.new(t.icon_sm, t.icon_sm), ui.IconSpec { tint: .Color { color: p.action_fg } })
+                        }
+                        v.on_click(action_msg)
+                        v.describe_label(action_label)
+                    }
+                }
             }
         }
         if p.has_error {
@@ -281,6 +342,60 @@ fn draw_field<Msg>(
                 let ek = std.text.concat(key, "_error")
                 v.text_box(ek, e, .Fill, .Fixed { pt: p.error_h }, error_st)
             }
+        }
+    }
+}
+
+/// Draw the entry itself: the text field with the field's chrome (surface
+/// fill, the resting outline from the paint, the accent outline on the
+/// style's pressed-border slot while focused). `trailing_pad` widens the
+/// entry's right padding to the target floor, so its text stops clear of a
+/// trailing action stacked over that edge. The focus id is read from the
+/// view's scope at draw time, so the entry resolves to the same id whether
+/// it is drawn directly or inside the trailing action's stack.
+fn draw_entry<Msg>(
+    mut v: ui.View<Msg>,
+    t: oxide.theme.Theme,
+    key: str,
+    label: str,
+    state: ui.TextField,
+    variant: Variant,
+    send: |move ui.FieldChange| -> Msg,
+    p: Paint,
+    trailing_pad: bool,
+) {
+    let input_key = std.text.concat(key, "_input")
+    let fid = v.scope_id().child(input_key)
+    let pad = if trailing_pad {
+        ui.Insets { left: t.space_md, top: t.space_sm, right: t.min_target, bottom: t.space_sm }
+    } else {
+        ui.Insets.xy(t.space_md, t.space_sm)
+    }
+    let field_st = v.style(ui.Style {
+        bg: .Some(p.bg),
+        border: p.border,
+        pressed_border: .Some(p.focus_border),
+        border_w: 1.0,
+        radius: p.radius,
+        pad,
+        color: .Some(p.input_fg),
+        font: p.input_font,
+        focus_for: fid,
+        clip_children: true,
+    })
+    let spec = ui.FieldSpec {
+        w: .Fill,
+        h: .Fixed { pt: p.height },
+        font: .Some(p.input_font),
+        style: field_st,
+    }
+    match variant {
+        .Text => v.text_field(input_key, label, state, spec, send),
+        .Password => {
+            let display = masked_state(state)
+            let real = state.value.clone()
+            let masked = display.value.clone()
+            v.text_field(input_key, label, display, spec, |move c| send(translate_change(real, masked, move c)))
         }
     }
 }

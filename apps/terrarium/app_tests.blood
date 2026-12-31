@@ -197,12 +197,23 @@ fn boot() -> (oxide.app.Runtime<TerrariumApp, Msg>, oxide.test.Harness<Msg>) {
 
 fn root() -> ui.Id { ui.Id.root().child("terrarium_root").child("terrarium_app") }
 
-// Overlays (the hire dialog, the overflow menu) draw in the frame's overlay
+// Overlays (the hire sheet, the account popover) draw in the frame's overlay
 // layer, a sibling of the screen column, so their ids hang off the frame
 // root rather than the screen root.
 fn overlay_root() -> ui.Id { ui.Id.root().child("terrarium_root") }
 
-fn signin_field(key: str) -> ui.Id { root().child("signin").child(key).child(std.text.concat(key, "_input")) }
+fn signin_field(key: str) -> ui.Id {
+    // The password entry sits one scope deeper, inside the field's
+    // trailing-action stack; the app's published id knows the chain.
+    if key == "password" { return password_field_id() }
+    root().child("signin").child(key).child(std.text.concat(key, "_input"))
+}
+
+fn password_toggle_id() -> ui.Id {
+    root().child("signin").child("password").child("password_entry").child("password_action_area").child("password_action")
+}
+
+fn sheet_panel() -> ui.Id { overlay_root().child("hire_sheet").child("hire_sheet_panel") }
 
 fn tap(mut h: oxide.test.Harness<Msg>, mut rt: oxide.app.Runtime<TerrariumApp, Msg>, id: ui.Id) {
     let r = h.expect_rect(id)
@@ -319,8 +330,12 @@ test "the list renders the fixture rows in home order with their signals" {
     assert h.has(ada_sub.child("agent_a1_dot"))
     assert !h.has(rows.child("agent_a2").child("agent_a2_sub").child("agent_a2_dot"))
     assert !h.has(ada_sub.child("agent_a1_count"))
-    // The app bar carries the account title and the hire action.
+    // With agents on the list, the bar carries its hire action and
+    // the account button, and the empty state is gone: exactly one
+    // hire action on the screen.
     assert h.has(root().child("home_bar").child("home_bar_action"))
+    assert h.has(root().child("home_bar").child("home_bar_account"))
+    assert !h.has(root().child("agents_empty"))
 }
 
 test "row paint maps the signals: needs-you words, failed colour, unread weight, dot and count" {
@@ -433,7 +448,7 @@ test "update_required raises the total block over sign-in, and retry re-opens th
     assert h.has(signin_field("email"))
 }
 
-test "the empty state is the settled line with the hire button" {
+test "the empty state is composed, and it carries the screen's only hire action" {
     let (rt, h) = boot()
     let _ = h.step(mut rt)
     tap(mut h, mut rt, signin_field("email"))
@@ -446,18 +461,26 @@ test "the empty state is the settled line with the hire button" {
     settle(mut h, mut rt)
     assert rt.state.list_loaded && rt.state.agents.is_empty()
     assert h.has(root().child("agents_empty"))
+    assert h.has(root().child("agents_empty").child("agents_empty_icon"))
     assert h.has(root().child("agents_empty").child("agents_empty_line"))
+    assert h.has(root().child("agents_empty").child("agents_empty_hint"))
     assert h.has(root().child("agents_empty").child("agents_empty_action"))
     assert !h.has(root().child("agents_list"))
+    // The bar has no hire action while the list is empty, and the
+    // account button is there instead.
+    assert !h.has(root().child("home_bar").child("home_bar_action"))
+    assert h.has(root().child("home_bar").child("home_bar_account"))
 }
 
-test "hire creates through the dialog and refreshes the list" {
+test "hire creates through the sheet and refreshes the list" {
     let (rt, h) = boot_signed_in()
     let _ = h.dispatch(mut rt, Msg.HireOpen)
     let _ = h.step(mut rt)
-    assert h.has(overlay_root().child("hire_dialog"))
-    let name_id = overlay_root().child("hire_dialog").child("hire_dialog_panel").child("hire_name").child("hire_name_input")
-    tap(mut h, mut rt, name_id)
+    assert h.has(sheet_panel())
+    // The name field is where the app's published id says it is:
+    // the entry serves the editor by this chain, so a mismatch here
+    // is the on-device hire typing bug this stage fixes.
+    tap(mut h, mut rt, hire_field_id())
     let _ = h.text_input(mut rt, "Newt")
     let _ = h.dispatch(mut rt, Msg.HireSubmit)
     assert rt.state.client.outbox.len() == 1u64
@@ -471,18 +494,17 @@ test "hire creates through the dialog and refreshes the list" {
     assert rt.state.agents.len() == 1u64 && rt.state.agents[0].name == "Newt"
 }
 
-test "a hire conflict shows in the dialog, which stays open" {
+test "a hire conflict shows in the sheet, which stays open" {
     let (rt, h) = boot_signed_in()
     let _ = h.dispatch(mut rt, Msg.HireOpen)
-    let name_id = overlay_root().child("hire_dialog").child("hire_dialog_panel").child("hire_name").child("hire_name_input")
     let _ = h.step(mut rt)
-    tap(mut h, mut rt, name_id)
+    tap(mut h, mut rt, hire_field_id())
     let _ = h.text_input(mut rt, "Ada")
     let _ = h.dispatch(mut rt, Msg.HireSubmit)
     deliver(mut rt, .HireAgent, err(409u64, "conflict", "an agent with that name already exists"))
     assert rt.state.hire_open
     assert rt.state.hire_error == .Some("an agent with that name already exists")
-    assert h.has(overlay_root().child("hire_dialog"))
+    assert h.has(sheet_panel())
 }
 
 test "sign-out clears the token at once, fires logout with it, and an unconfirmed server sign-out shows the settled line" {
@@ -624,5 +646,142 @@ test "focus meets the new screen's first control after the change, through the d
     // later (the drain's pass, then the command) focus sits on it.
     let _ = h.dispatch(mut rt, Msg.Noop)
     let _ = h.dispatch(mut rt, Msg.Noop)
-    assert ui.Scene.focused(h.scene) == root().child("home_bar").child("home_bar_action")
+    assert ui.Scene.focused(h.scene) == root().child("home_bar").child("home_bar_account")
+}
+
+// ---- Overhaul stage C: the account popover, the hire sheet, the
+// auth layout, and the password toggle ----
+
+test "the account popover anchors under the account button and moves nothing beneath it" {
+    let (rt, h) = boot_signed_in()
+    let bar = root().child("home_bar")
+    let watched = [bar, bar.child("home_bar_title"), bar.child("home_bar_action"), bar.child("home_bar_account"), root().child("agents_list")]
+    let before: Vec<ui.Rect> = []
+    for id in watched { before.push(h.expect_rect(id)) }
+    let account = h.expect_rect(bar.child("home_bar_account"))
+    let _ = h.dispatch(mut rt, Msg.AccountToggle)
+    settle(mut h, mut rt)
+    let panel_id = overlay_root().child("account_menu").child("account_menu_panel")
+    let panel = h.expect_rect(panel_id)
+    // Anchored directly beneath the account button, right edge
+    // inside the right screen margin.
+    assert panel.y >= account.y + account.h
+    assert panel.x + panel.w == 360.0 - 20.0
+    // The full email line and the one Sign out row are in the panel.
+    assert h.has(panel_id.child("account_email_box").child("account_email"))
+    let signout = h.expect_rect(panel_id.child("account_signout"))
+    assert signout.h == 48.0
+    // The overlay rule: every watched page element keeps its rect.
+    for i in 0..watched.len() {
+        let after = h.expect_rect(watched[i])
+        let was = before[i]
+        assert after.x == was.x && after.y == was.y && after.w == was.w && after.h == was.h
+    }
+    // Sign out from the popover ends the session, as the menu did.
+    tap(mut h, mut rt, panel_id.child("account_signout"))
+    assert rt.state.client.token is .None
+    assert oxide.nav.Stack.current(rt.state.nav) == Screen.SignIn
+    assert !rt.state.account_open
+}
+
+test "the hire sheet moves nothing beneath it and rests on the keyboard inset" {
+    let (rt, h) = boot_signed_in()
+    let bar = root().child("home_bar")
+    let watched = [bar, bar.child("home_bar_title"), root().child("agents_list")]
+    let before: Vec<ui.Rect> = []
+    for id in watched { before.push(h.expect_rect(id)) }
+    // The host's combined edges report the keyboard's height as the
+    // bottom inset while the keyboard is up (EV_EDGES on device).
+    rt.state.insets = ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 300.0 }
+    let _ = h.dispatch(mut rt, Msg.HireOpen)
+    settle(mut h, mut rt)
+    let panel = h.expect_rect(sheet_panel())
+    // The sheet's bottom edge is the keyboard's top edge.
+    assert panel.y + panel.h == 640.0 - 300.0
+    // The field and both actions sit inside the sheet, above the inset.
+    for key in ["hire_name", "hire_submit", "hire_cancel"] {
+        let r = h.expect_rect(sheet_panel().child(key))
+        assert r.y + r.h <= panel.y + panel.h
+    }
+    // The overlay rule: the page beneath kept its rects.
+    for i in 0..watched.len() {
+        let after = h.expect_rect(watched[i])
+        let was = before[i]
+        assert after.x == was.x && after.y == was.y && after.w == was.w && after.h == was.h
+    }
+}
+
+test "on a small height the sheet caps and rests on the inset instead of compressing" {
+    let (rt, h) = boot_signed_in()
+    let _ = h.resize(mut rt, 360.0, 480.0)
+    rt.state.insets = ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 260.0 }
+    let _ = h.dispatch(mut rt, Msg.HireOpen)
+    settle(mut h, mut rt)
+    let panel = h.expect_rect(sheet_panel())
+    // Capped at the viewport above the inset, less the top gap that
+    // always stays scrim (space_xl, 24): 480 - 260 - 24 = 196.
+    assert panel.h == 196.0
+    assert panel.y + panel.h == 480.0 - 260.0
+}
+
+test "dismissing the keyboard keeps the sheet and the typed name" {
+    let (rt, h) = boot_signed_in()
+    rt.state.insets = ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 300.0 }
+    let _ = h.dispatch(mut rt, Msg.HireOpen)
+    settle(mut h, mut rt)
+    tap(mut h, mut rt, hire_field_id())
+    let _ = h.text_input(mut rt, "Newt")
+    assert rt.state.hire_name.value == "Newt"
+    // The keyboard dismisses (the host's Done): the inset falls back
+    // to the navigation bar's, and nothing else changes — the sheet
+    // stays open with the name in it, resting lower.
+    rt.state.insets = ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 24.0 }
+    settle(mut h, mut rt)
+    assert rt.state.hire_open && rt.state.hire_name.value == "Newt"
+    let panel = h.expect_rect(sheet_panel())
+    assert panel.y + panel.h == 640.0 - 24.0
+}
+
+test "the auth layout holds the margins and the full-width submit at two sizes" {
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    let signin = root().child("signin")
+    let submit = h.expect_rect(signin.child("auth_submit"))
+    assert submit.x == 20.0 && submit.w == 360.0 - 40.0 && submit.h == 48.0
+    // The mode switch is a centred text action under the submit, not
+    // a boxed button: its label sits at the screen's centre.
+    let label = h.expect_rect(signin.child("auth_toggle").child("auth_toggle_label"))
+    let centre = label.x + label.w / 2.0
+    assert centre > 179.0 && centre < 181.0
+    // The error slot stands even with no error, at the secondary
+    // step's line height, so an error landing moves nothing.
+    let slot = h.expect_rect(signin.child("auth_error"))
+    let t = oxide.theme.Theme.dark()
+    assert slot.h == t.secondary.size_pt * t.secondary.line_height
+    // A smaller phone: the same margins, the submit still full width.
+    let _ = h.resize(mut rt, 320.0, 568.0)
+    settle(mut h, mut rt)
+    let submit2 = h.expect_rect(signin.child("auth_submit"))
+    assert submit2.x == 20.0 && submit2.w == 320.0 - 40.0 && submit2.h == 48.0
+}
+
+test "the password toggle flips visibility and focus never leaves the field" {
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    tap(mut h, mut rt, signin_field("password"))
+    let _ = h.text_input(mut rt, "hunter2")
+    assert ui.Scene.focused(h.scene) == password_field_id()
+    tap(mut h, mut rt, password_toggle_id())
+    assert rt.state.password_shown
+    assert rt.state.password.value == "hunter2"
+    // The press moved scene focus onto the toggle; the handler's
+    // same-update focus command put it back on the entry.
+    assert ui.Scene.focused(h.scene) == password_field_id()
+    // Typing continues into the same field, and toggling back hides
+    // again with focus still on the entry.
+    let _ = h.text_input(mut rt, "!")
+    assert rt.state.password.value == "hunter2!"
+    tap(mut h, mut rt, password_toggle_id())
+    assert !rt.state.password_shown
+    assert ui.Scene.focused(h.scene) == password_field_id()
 }

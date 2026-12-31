@@ -98,6 +98,37 @@ pub fn button<Msg>(
     enabled: bool,
     move msg: Msg,
 ) {
+    draw_button(mut v, t, key, label, icon, variant, enabled, msg, .Hug)
+}
+
+/// Draw one button stretched to the full width its container offers, for the
+/// one primary action of a form or a sheet (the sign-in submit, the hire
+/// sheet's Hire), where the button must align with the fields above it.
+/// Everything else — paint, height, ids, press behaviour — is `button`'s.
+pub fn button_fill<Msg>(
+    mut v: ui.View<Msg>,
+    t: oxide.theme.Theme,
+    key: str,
+    label: str,
+    icon: Option<str>,
+    variant: Variant,
+    enabled: bool,
+    move msg: Msg,
+) {
+    draw_button(mut v, t, key, label, icon, variant, enabled, msg, .Fill)
+}
+
+fn draw_button<Msg>(
+    mut v: ui.View<Msg>,
+    t: oxide.theme.Theme,
+    key: str,
+    label: str,
+    icon: Option<str>,
+    variant: Variant,
+    enabled: bool,
+    move msg: Msg,
+    w: ui.Sizing,
+) {
     let p = resolve(t, variant, enabled)
     let st = v.style(ui.Style {
         bg: .Some(p.bg),
@@ -110,7 +141,7 @@ pub fn button<Msg>(
     let gap = match icon { .Some(_) => t.space_sm, .None => 0.0 }
     v.row(key, ui.Box {
         style: st,
-        w: .Hug,
+        w,
         h: .Fixed { pt: p.height },
         align: .Center,
         justify: .Center,

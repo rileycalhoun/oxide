@@ -50,11 +50,12 @@ pub enum Msg {
     InviteChanged(ui.FieldChange)
     ToggleCreate
     SubmitAuth
+    TogglePasswordVisibility
     // The minimum-version block.
     UpdatePressed
     BlockRetry
     // Agent list.
-    OverflowToggle
+    AccountToggle
     SignOut
     RetryList
     OpenAgent { agent_id: str, name: str }
@@ -118,6 +119,11 @@ pub struct TerrariumApp {
     pub invite: ui.TextField
     pub auth_busy: bool = false
     pub auth_error: Option<str> = .None
+    /// Whether the password field shows its real text (the
+    /// visibility toggle in the field's trailing edge). Reset
+    /// wherever the password itself is reset, so a shown password
+    /// never outlives the value it showed.
+    pub password_shown: bool = false
     /// The account's title on the home screen: the email the user
     /// signed in with. The contract returns no account display name,
     /// so the sign-in identifier is the title the client has.
@@ -139,9 +145,9 @@ pub struct TerrariumApp {
     pub list_loaded: bool = false
     pub list_busy: bool = false
     pub list_error: Option<str> = .None
-    pub overflow_open: bool = false
+    pub account_open: bool = false
 
-    // Hire dialog state.
+    // Hire sheet state.
     pub hire_open: bool = false
     pub hire_name: ui.TextField
     pub hire_busy: bool = false
@@ -218,18 +224,34 @@ fn root_id() -> ui.Id { ui.Id.root().child("terrarium_root").child("terrarium_ap
 fn signin_id() -> ui.Id { root_id().child("signin") }
 
 /// The first control of the screen a focus command should meet:
-/// the email entry on sign-in, the Hire action on the list, the
-/// composer's entry on the chat screen.
+/// the email entry on sign-in, the account button on the list (the
+/// one control the bar always carries), the composer's entry on
+/// the chat screen.
 fn first_control(scr: Screen) -> ui.Id {
     match scr {
         .SignIn => signin_id().child("email").child("email_input"),
-        .AgentList => root_id().child("home_bar").child("home_bar_action"),
+        .AgentList => root_id().child("home_bar").child("home_bar_account"),
         .Chat { .. } => composer_entry_id(),
     }
 }
 
+/// The hire sheet's name entry. The sheet draws in the overlay
+/// slot, whose scope hangs off the frame root directly (not the
+/// screen column), so this chain is built from the frame root,
+/// not `root_id()`.
 pub fn hire_field_id() -> ui.Id {
-    root_id().child("hire_dialog").child("hire_dialog_panel").child("hire_name").child("hire_name_input")
+    ui.Id.root().child("terrarium_root").child("hire_sheet").child("hire_sheet_panel").child("hire_name").child("hire_name_input")
+}
+
+/// The account button's initial: the first character of the
+/// account label (the sign-in email), uppercased. `.None` when
+/// there is no label to take one from, which is when the bar
+/// falls back to the overflow glyph.
+fn account_initial(s: TerrariumApp) -> Option<str> {
+    if s.account_label.is_empty() { return .None }
+    let label = s.account_label.clone()
+    let first = label[0..1].clone()
+    .Some(std.text.ascii_upper_str(first))
 }
 
 /// The sign-in form fields' element ids, for hosts that serve the
@@ -242,7 +264,10 @@ pub fn invite_field_id() -> ui.Id { signin_id().child("invite").child("invite_in
 
 pub fn email_field_id() -> ui.Id { signin_id().child("email").child("email_input") }
 
-pub fn password_field_id() -> ui.Id { signin_id().child("password").child("password_input") }
+/// The password entry sits inside the field's trailing-action
+/// stack (`oxide.field.field_with`), one scope deeper than the
+/// plain fields' entries.
+pub fn password_field_id() -> ui.Id { signin_id().child("password").child("password_entry").child("password_input") }
 
 /// Build the `ui.FieldChange` a platform editor's whole-value
 /// snapshot means for a form field whose current value is `before`:
@@ -297,11 +322,12 @@ fn end_session(mut s: TerrariumApp, move message: Option<str>) {
     s.list_error = .None
     s.account_label = ""
     s.account_id = ""
-    s.overflow_open = false
+    s.account_open = false
     s.hire_open = false
     s.hire_busy = false
     s.auth_busy = false
     s.password = empty_field()
+    s.password_shown = false
     s.chat = .None
     s.runs = []
     s.cursors = []
@@ -455,6 +481,7 @@ fn apply_success(mut s: TerrariumApp, req: Request, resp: Response) {
             // returns, success or failure (the contract's rule);
             // the failure path clears it too, in apply_error.
             s.password = empty_field()
+            s.password_shown = false
             match parse_auth(resp.body) {
                 .Some(ok) => {
                     s.client.token = .Some(ok.device_token)
@@ -615,6 +642,7 @@ fn apply_error(mut s: TerrariumApp, move req: Request, code: str, move message: 
         .CreateAccount | .Login => {
             s.auth_busy = false
             s.password = empty_field()
+            s.password_shown = false
             // Forbidden (a bad invite) and every other code show the
             // server's message in place, per the contract's table.
             s.auth_error = .Some(line)
@@ -726,8 +754,8 @@ impl oxide.app.App<Msg> for TerrariumApp {
                 if s.hire_open {
                     s.hire_open = false
                     s.hire_error = .None
-                } else if s.overflow_open {
-                    s.overflow_open = false
+                } else if s.account_open {
+                    s.account_open = false
                 } else {
                     // Leaving a chat drops its screen state; the
                     // run tracks and cursors stay, and the pump
@@ -745,6 +773,20 @@ impl oxide.app.App<Msg> for TerrariumApp {
             .PasswordChanged(change) => {
                 let _ = s.password.apply_change(change)
                 s.auth_error = .None
+            }
+            .TogglePasswordVisibility => {
+                s.password_shown = !s.password_shown
+                // The toggle is a pressable element inside the
+                // field, so the press itself moved scene focus
+                // onto it (the engine's pointer focus). The field
+                // is already mounted, so a direct focus command in
+                // this same update returns focus to the entry
+                // before the next frame: focus never leaves the
+                // field from the user's point of view, the entry
+                // keeps its platform editor, and typing continues
+                // where it left off (the kit's documented
+                // return-focus pattern, oxide.dialog's header).
+                cmds.focus(password_field_id())
             }
             .InviteChanged(change) => {
                 let _ = s.invite.apply_change(change)
@@ -774,9 +816,9 @@ impl oxide.app.App<Msg> for TerrariumApp {
                 }
             }
             .UpdatePressed | .BlockRetry => {}
-            .OverflowToggle => s.overflow_open = !s.overflow_open,
+            .AccountToggle => s.account_open = !s.account_open,
             .SignOut => {
-                s.overflow_open = false
+                s.account_open = false
                 // Local sign-out never waits on the network: fire
                 // the logout call while the token is still stored,
                 // then delete the local token either way, at once.
@@ -923,12 +965,14 @@ impl oxide.app.App<Msg> for TerrariumApp {
 
 fn app_draw(s: TerrariumApp, mut v: ui.View<Msg>) {
     // The screen and its overlays are separate layers of oxide.overlay's
-    // frame: the overflow menu and the hire dialog draw in the overlay slot,
+    // frame: the account popover and the hire sheet draw in the overlay slot,
     // never as children of the screen's column, so opening either one cannot
-    // reflow the page beneath it (the overhaul's first overlay rule).
+    // reflow the page beneath it (the overhaul's first overlay rule). The
+    // root paints the theme's background step, one tonal step below the
+    // surface the fields and panels sit on.
     oxide.overlay.frame(mut v, "terrarium_root", { mut v =>
         let t = s.theme
-        let root_st = v.style(ui.Style { bg: .Some(t.surface) })
+        let root_st = v.style(ui.Style { bg: .Some(t.background) })
         v.col("terrarium_app", ui.Box { style: root_st, w: .Fill, h: .Fill, align: .Start, justify: .Start }) { mut v =>
             if s.blocked is .Some(message) {
                 draw_blocked(mut v, t, message)
@@ -946,9 +990,8 @@ fn app_draw(s: TerrariumApp, mut v: ui.View<Msg>) {
         match s.blocked {
             .Some(_) => {}
             .None => {
-                if s.overflow_open {
-                    let items: Vec<oxide.appbar.Item<Msg>> = [oxide.appbar.Item<Msg> { label: "Sign out", msg: Msg.SignOut }]
-                    oxide.appbar.menu(mut v, t, "home_menu", s.insets, items, Msg.OverflowToggle)
+                if s.account_open {
+                    draw_account_popover(s, mut v, t)
                 }
                 if s.hire_open {
                     draw_hire(s, mut v, t)
@@ -956,6 +999,73 @@ fn app_draw(s: TerrariumApp, mut v: ui.View<Msg>) {
             }
         }
     })
+}
+
+/// A secondary text action: accent text centred on a full-width row at
+/// the target floor, with the secondary button's hover and pressed
+/// washes and no fill or border at rest — the words themselves are the
+/// action (the sign-in mode switch, the hire sheet's Cancel). Not a
+/// boxed button, per the overhaul spec's surfaces 3 and 4.
+fn text_action(mut v: ui.View<Msg>, t: oxide.theme.Theme, key: str, label: str, move msg: Msg) {
+    let btn = oxide.button.resolve(t, .Secondary, true)
+    let row_st = v.style(ui.Style {
+        hover_bg: .Some(btn.hover_bg),
+        pressed_bg: .Some(btn.pressed_bg),
+        radius: t.radius_sm,
+        clip_children: true,
+    })
+    let inner_key = key.clone()
+    v.row(key, ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: t.min_target }, align: .Center, justify: .Center }) { mut v =>
+        let text_st = v.style(ui.Style {
+            color: .Some(t.accent),
+            hover_color: .Some(t.accent),
+            pressed_color: .Some(t.accent),
+            font: btn.font,
+            clip_children: true,
+            inherit_hover: true,
+        })
+        let lk = std.text.concat(inner_key, "_label")
+        v.text_box(lk, label, .Hug, .Fixed { pt: btn.text_h }, text_st)
+    }
+    v.on_click(msg)
+}
+
+/// The account popover: oxide.overlay's popover anchored under the
+/// bar's account button (the offset oxide.appbar resolves), holding
+/// the full account email on its own line — wrapped, never truncated,
+/// its column capped at the screen width inside the margins — a
+/// spacing divider (the column's gap), and one Sign out row at the
+/// target floor in the app bar's item paint. Dismissal is the
+/// popover's own: a press on the scrim or Escape delivers
+/// `Msg.AccountToggle`, and Back closes it in `update`.
+fn draw_account_popover(s: TerrariumApp, mut v: ui.View<Msg>, t: oxide.theme.Theme) {
+    let p = oxide.appbar.resolve(t, s.insets)
+    let panel = oxide.overlay.open_popover(mut v, t, "account_menu", p.menu_top, s.insets, 200.0, t.space_md, Msg.AccountToggle)
+    let content_w = s.view_w - 2.0 * t.screen_margin
+    v.col("account_email_box", ui.Box { w: .Fill, h: .Hug, max_w: content_w }) { mut v =>
+        let email_st = v.style(ui.Style { color: .Some(t.text), font: t.font(t.body), clip_children: true })
+        v.text_box("account_email", s.account_label.clone(), .Fill, .Hug, email_st)
+    }
+    let row_st = v.style(ui.Style {
+        hover_bg: .Some(p.item_hover_bg),
+        pressed_bg: .Some(p.item_pressed_bg),
+        radius: t.radius_sm,
+        pad: ui.Insets { left: t.space_md, top: 0.0, right: t.space_md, bottom: 0.0 },
+        clip_children: true,
+    })
+    let text_st = v.style(ui.Style {
+        color: .Some(p.item_fg),
+        hover_color: .Some(p.item_fg),
+        pressed_color: .Some(p.item_fg),
+        font: p.item_font,
+        clip_children: true,
+        inherit_hover: true,
+    })
+    v.row("account_signout", ui.Box { style: row_st, w: .Fill, h: .Fixed { pt: p.item_h }, align: .Center }) { mut v =>
+        v.text_box("account_signout_label", "Sign out", .Fill, .Fixed { pt: p.item_text_h }, text_st)
+    }
+    v.on_click(Msg.SignOut)
+    oxide.overlay.close_panel(mut v, move panel)
 }
 
 /// The minimum-version block: a full-screen state with one plain
@@ -974,36 +1084,73 @@ fn draw_blocked(mut v: ui.View<Msg>, t: oxide.theme.Theme, message: str) {
 
 fn draw_signin(s: TerrariumApp, mut v: ui.View<Msg>, t: oxide.theme.Theme) {
     let title_st = v.style(ui.Style { color: .Some(t.text), font: t.font(t.display), clip_children: true })
+    let sub_st = v.style(ui.Style { color: .Some(t.muted_text), font: t.font(t.secondary), clip_children: true })
     // The top pad adds the host's top inset (the status bar), the
     // same caller-supplied-insets rule the app bar follows: this
     // screen has no bar, so its own column clears the safe area.
-    let pad = ui.Insets { left: t.space_lg, top: t.space_lg + s.insets.top, right: t.space_lg, bottom: t.space_lg }
+    // Side pads are the screen margin; the column gap is the medium
+    // step, and a small spacer row at each block boundary brings the
+    // heading-to-fields and fields-to-actions spacing to 32 (the
+    // spec's section spacing) without widening the gaps inside a
+    // block.
+    let pad = ui.Insets { left: t.screen_margin, top: t.space_lg + s.insets.top, right: t.screen_margin, bottom: t.space_lg }
     v.col("signin", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start, gap: t.space_md, pad }) { mut v =>
         v.text_box("signin_title", "Terrarium", .Fill, .Hug, title_st)
+        let supporting = if s.create_mode { "Create your account." } else { "Sign in to your agents." }
+        v.text_box("signin_supporting", supporting, .Fill, .Hug, sub_st)
+        v.row("signin_spacer_fields", ui.Box { w: .Fill, h: .Fixed { pt: t.space_sm } }) { mut v => let _ = v }
         if s.create_mode {
             oxide.field.field(mut v, t, "invite", "Invite code", s.invite, .Text, .None, |move c| Msg.InviteChanged(move c))
         }
         oxide.field.field(mut v, t, "email", "Email", s.email, .Text, .None, |move c| Msg.EmailChanged(move c))
-        oxide.field.field(mut v, t, "password", "Password", s.password, .Password, .None, |move c| Msg.PasswordChanged(move c))
-        if s.auth_error is .Some(line) {
-            let err_st = v.style(ui.Style { color: .Some(t.error), font: t.font(t.secondary), clip_children: true })
-            v.text_box("auth_error", line, .Fill, .Hug, err_st)
+        // The password field carries the visibility toggle in its
+        // trailing edge; while shown, the field's variant is plain
+        // text, so the scene shows the real value (the entry serves
+        // it a plain-text editor on device, keyed off the same
+        // state).
+        let pw_variant: oxide.field.Variant = if s.password_shown { .Text } else { .Password }
+        let trailing = oxide.field.Trailing<Msg> {
+            glyph: if s.password_shown { "eye.slash" } else { "eye" },
+            label: if s.password_shown { "Hide password" } else { "Show password" },
+            msg: Msg.TogglePasswordVisibility,
         }
+        oxide.field.field_with(mut v, t, "password", "Password", s.password, pw_variant, .None, |move c| Msg.PasswordChanged(move c), trailing)
+        v.row("signin_spacer_actions", ui.Box { w: .Fill, h: .Fixed { pt: t.space_sm } }) { mut v => let _ = v }
+        // The error slot is always drawn, empty while no error
+        // stands, so an error landing moves nothing on the screen.
+        let err_text = match s.auth_error {
+            .Some(line) => line,
+            .None => "",
+        }
+        let err_st = v.style(ui.Style { color: .Some(t.error), font: t.font(t.secondary), clip_children: true })
+        let err_h = t.secondary.size_pt * t.secondary.line_height
+        v.text_box("auth_error", err_text, .Fill, .Fixed { pt: err_h }, err_st)
         if s.notice is .Some(line) {
             let note_st = v.style(ui.Style { color: .Some(t.muted_text), font: t.font(t.secondary), clip_children: true })
             v.text_box("app_notice", line, .Fill, .Hug, note_st)
         }
-        let submit_label = if s.create_mode { "Create account" } else { "Log in" }
-        oxide.button.button(mut v, t, "auth_submit", submit_label, .None, .Primary, !s.auth_busy, Msg.SubmitAuth)
+        let submit_label = if s.auth_busy {
+            if s.create_mode { "Creating account…" } else { "Logging in…" }
+        } else if s.create_mode { "Create account" } else { "Log in" }
+        oxide.button.button_fill(mut v, t, "auth_submit", submit_label, .None, .Primary, !s.auth_busy, Msg.SubmitAuth)
         let toggle_label = if s.create_mode { "I already have an account" } else { "Create an account" }
-        oxide.button.button(mut v, t, "auth_toggle", toggle_label, .None, .Secondary, true, Msg.ToggleCreate)
+        text_action(mut v, t, "auth_toggle", toggle_label, Msg.ToggleCreate)
     }
 }
 
 fn draw_agents(s: TerrariumApp, mut v: ui.View<Msg>, t: oxide.theme.Theme) {
-    let action = oxide.appbar.Action<Msg> { label: "Hire an agent", variant: .Primary, msg: Msg.HireOpen }
-    let title = if s.account_label.is_empty() { "Terrarium" } else { s.account_label.clone() }
-    oxide.appbar.bar(mut v, t, "home_bar", title, s.insets, .Some(action), Msg.OverflowToggle)
+    // Exactly one hire action at a time (the overhaul spec, surface
+    // 1): while the list is empty the bar carries none and the
+    // composed empty state below carries the single Primary; once
+    // agents exist the bar gains the compact tonal action and the
+    // empty state is gone. While the first page is in flight or has
+    // failed, the bar has no hire action yet.
+    let action: Option<oxide.appbar.Action<Msg>> = if s.agents.is_empty() {
+        .None
+    } else {
+        .Some(oxide.appbar.Action<Msg> { label: "Hire an agent", variant: .Secondary, msg: Msg.HireOpen })
+    }
+    oxide.appbar.bar(mut v, t, "home_bar", "Agents", s.insets, action, account_initial(s), Msg.AccountToggle)
     if s.notice is .Some(line) {
         let note_st = v.style(ui.Style { color: .Some(t.muted_text), font: t.font(t.secondary), clip_children: true })
         v.text_box("app_notice", line, .Fill, .Hug, note_st)
@@ -1022,7 +1169,7 @@ fn draw_agents(s: TerrariumApp, mut v: ui.View<Msg>, t: oxide.theme.Theme) {
         if s.agents.is_empty() { return }
     }
     if s.agents.is_empty() {
-        oxide.list.empty(mut v, t, "agents_empty", "No agents yet.", "Hire an agent", .Primary, Msg.HireOpen)
+        draw_agents_empty(mut v, t)
         return
     }
     oxide.list.list(mut v, t, "agents_list") { mut v =>
@@ -1048,40 +1195,48 @@ fn draw_agents(s: TerrariumApp, mut v: ui.View<Msg>, t: oxide.theme.Theme) {
     }
 }
 
-/// The hire dialog: oxide.dialog has no free-entry form (its three
-/// forms are confirm and the two exact-match safeguards), so the
-/// dialog is composed here from oxide.field and oxide.button in the
-/// dialog's own chrome — full-viewport scrim that blocks input, a
-/// raised panel the engine describes as a dialog, Escape to cancel —
-/// following the pattern oxide.dialog documents for its callers.
-fn draw_hire(s: TerrariumApp, mut v: ui.View<Msg>, t: oxide.theme.Theme) {
-    let scrim_st = v.style(ui.Style {
-        bg: .Some(t.scrim),
-        overlay: true,
-        blocks_input: true,
-        pad: ui.Insets.all(t.space_lg),
-    })
-    v.col("hire_dialog", ui.Box { style: scrim_st, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-        let panel_st = v.style(ui.Style {
-            bg: .Some(t.surface_raised),
-            border: .Some(t.border),
-            border_w: 1.0,
-            radius: t.radius_md,
-            pad: ui.Insets.all(t.space_lg),
-            overlay: true,
-            clip_children: true,
-        })
-        v.col("hire_dialog_panel", ui.Box { style: panel_st, w: .Fill, h: .Hug, max_w: 520.0, gap: t.space_md }) { mut v =>
-            v.describe_dialog()
-            v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.HireCancel)
-            let title_st = v.style(ui.Style { color: .Some(t.text), font: t.font(t.title), clip_children: true })
-            v.text_box("hire_dialog_title", "Hire an agent", .Fill, .Hug, title_st)
-            oxide.field.field(mut v, t, "hire_name", "Name", s.hire_name, .Text, s.hire_error, |move c| Msg.HireNameChanged(move c))
-            v.row("hire_dialog_actions", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .End, gap: t.space_sm }) { mut v =>
-                oxide.button.button(mut v, t, "hire_cancel", "Cancel", .None, .Secondary, true, Msg.HireCancel)
-                let enabled = !s.hire_busy && !s.hire_name.value.is_empty()
-                oxide.button.button(mut v, t, "hire_submit", "Hire", .None, .Primary, enabled, Msg.HireSubmit)
-            }
-        }
+/// The composed empty state (the overhaul spec, surface 1): a muted
+/// icon, the heading at the title step, one supporting line at the
+/// secondary step, and the single Primary hire action, centred in
+/// the space under the bar. Composed here rather than through
+/// oxide.list's one-line empty form, which stays for its other
+/// callers.
+fn draw_agents_empty(mut v: ui.View<Msg>, t: oxide.theme.Theme) {
+    v.col("agents_empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: t.space_md, pad: ui.Insets.all(t.screen_margin) }) { mut v =>
+        v.icon("agents_empty_icon", "sparkles", ui.Size.new(t.icon_md, t.icon_md), ui.IconSpec { tint: .Color { color: t.muted_text } })
+        let head_st = v.style(ui.Style { color: .Some(t.text), font: t.font(t.title), clip_children: true })
+        v.text_box("agents_empty_line", "No agents yet", .Hug, .Hug, head_st)
+        let hint_st = v.style(ui.Style { color: .Some(t.muted_text), font: t.font(t.secondary), clip_children: true })
+        v.text_box("agents_empty_hint", "Hire an agent and it will appear here, ready to work.", .Hug, .Hug, hint_st)
+        oxide.button.button(mut v, t, "agents_empty_action", "Hire an agent", .None, .Primary, true, Msg.HireOpen)
     }
+}
+
+/// The hire flow as a bottom sheet (the overhaul spec, surface 4):
+/// oxide.overlay's sheet resting on the caller's bottom inset —
+/// the keyboard height while the keyboard is up, the navigation
+/// inset otherwise, since the host's combined edges report the
+/// IME's edge while it shows — so the field and both actions stay
+/// above the keyboard, and the sheet's content scrolls rather than
+/// compressing when the height runs out. The name field autofocuses
+/// through the app's deferred focus (HireOpen records it); scrim,
+/// Back, and Cancel all land on HireCancel, which discards only the
+/// un-submitted name, as the dialog did. The hire request itself is
+/// unchanged (client.blood's hire, with its default role).
+///
+/// The field's label is "Agent name"; the example name "Atlas" is
+/// the platform editor's placeholder on device — Blood v0.0.28's
+/// text field carries one string as both its accessible label and
+/// its empty-field hint, so a distinct scene placeholder would cost
+/// the field its label (see oxide.field's header); the entry sets
+/// the editor's placeholder instead.
+fn draw_hire(s: TerrariumApp, mut v: ui.View<Msg>, t: oxide.theme.Theme) {
+    let panel = oxide.overlay.open_sheet(mut v, t, "hire_sheet", s.insets.bottom, t.space_md, Msg.HireCancel)
+    let title_st = v.style(ui.Style { color: .Some(t.text), font: t.font(t.title), clip_children: true })
+    v.text_box("hire_sheet_title", "Hire an agent", .Fill, .Hug, title_st)
+    oxide.field.field(mut v, t, "hire_name", "Agent name", s.hire_name, .Text, s.hire_error, |move c| Msg.HireNameChanged(move c))
+    let enabled = !s.hire_busy && !s.hire_name.value.is_empty()
+    oxide.button.button_fill(mut v, t, "hire_submit", "Hire", .None, .Primary, enabled, Msg.HireSubmit)
+    text_action(mut v, t, "hire_cancel", "Cancel", Msg.HireCancel)
+    oxide.overlay.close_panel(mut v, move panel)
 }

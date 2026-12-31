@@ -94,6 +94,7 @@ enum TestMsg {
     Password(ui.FieldChange)
     ShowError
     HideError
+    Toggle
 }
 
 struct TestApp {
@@ -101,6 +102,7 @@ struct TestApp {
     password: ui.TextField = ui.TextField {}
     email_error: Option<str> = .None
     changes: u64 = 0u64
+    toggles: u64 = 0u64
 }
 
 impl oxide.app.App<TestMsg> for TestApp {
@@ -109,7 +111,8 @@ impl oxide.app.App<TestMsg> for TestApp {
         let root_st = v.style(ui.Style { bg: .Some(t.surface) })
         v.col("field_app", ui.Box { style: root_st, w: .Fill, h: .Fill, align: .Start, justify: .Start, gap: 8.0 }) { mut v =>
             field(mut v, t, "email", "Email", s.email, .Text, s.email_error, |move c| TestMsg.Email(move c))
-            field(mut v, t, "password", "Password", s.password, .Password, .None, |move c| TestMsg.Password(move c))
+            field_with(mut v, t, "password", "Password", s.password, .Password, .None, |move c| TestMsg.Password(move c),
+                Trailing { glyph: "eye", label: "Show password", msg: TestMsg.Toggle })
         }
     }
 
@@ -132,6 +135,7 @@ impl oxide.app.App<TestMsg> for TestApp {
             }
             .ShowError => { s.email_error = .Some("Email is not a valid address") }
             .HideError => { s.email_error = .None }
+            .Toggle => { s.toggles += 1u64 }
         }
     }
 }
@@ -164,7 +168,7 @@ test "harness renders the label and a 48-high entry, with no error line" {
     assert !h.has(email.child("email_error"))
     let password = field_id("password")
     assert h.has(password.child("password_label"))
-    assert h.expect_rect(password.child("password_input")).h == 48.0
+    assert h.expect_rect(password.child("password_entry").child("password_input")).h == 48.0
 }
 
 test "typing into the text field changes the app value through change messages" {
@@ -181,7 +185,7 @@ test "typing into the text field changes the app value through change messages" 
 test "typing into the password field stores the real value while the display masks it" {
     let (rt, h) = boot()
     let _ = h.step(mut rt)
-    tap(mut h, mut rt, field_id("password").child("password_input"))
+    tap(mut h, mut rt, field_id("password").child("password_entry").child("password_input"))
     let _ = h.text_input(mut rt, "hunter2")
     assert rt.state.password.value == "hunter2"
     // What the component hands the engine to draw is masks only, same length.
@@ -191,6 +195,39 @@ test "typing into the password field stores the real value while the display mas
     // the last real character, not a mask-width slice.
     let _ = h.key(mut rt, ui.KeyIn.Backspace, ui.Mods {})
     assert rt.state.password.value == "hunter"
+}
+
+test "the trailing action sits at the entry's trailing edge and delivers its message" {
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    let password = field_id("password")
+    let entry = h.expect_rect(password.child("password_entry"))
+    let action_id = password.child("password_entry").child("password_action_area").child("password_action")
+    let action = h.expect_rect(action_id)
+    assert action.w == 48.0 && action.h == 48.0
+    // The button's right edge is the entry's right edge, inside the entry's
+    // vertical span; its icon is centred in it.
+    assert action.x + action.w == entry.x + entry.w
+    assert action.y >= entry.y && action.y + action.h <= entry.y + entry.h
+    assert h.has(action_id.child("password_action_icon"))
+    tap(mut h, mut rt, action_id)
+    assert rt.state.toggles == 1u64
+    // The press is the action's alone: no field change rode along.
+    assert rt.state.changes == 0u64
+}
+
+test "the entry under the trailing action still takes input" {
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    // Tap the entry's left half, away from the action: the area row the
+    // action floats in must not swallow the field's own presses.
+    let input = field_id("password").child("password_entry").child("password_input")
+    let r = h.expect_rect(input)
+    let _ = h.down(mut rt, r.x + 12.0, r.y + r.h / 2.0)
+    let _ = h.up(mut rt, r.x + 12.0, r.y + r.h / 2.0)
+    let _ = h.text_input(mut rt, "hunter2")
+    assert rt.state.password.value == "hunter2"
+    assert rt.state.toggles == 0u64
 }
 
 test "the error line appears with its text while an error is set and is absent otherwise" {

@@ -78,7 +78,10 @@ test "the agent list presents after login in the Android entry's call order, wit
     // replaced and the busy list is what the frame shows.
     tick_present(mut surf, mut rt, 32_000_000u64, .Some("{\"device_token\":\"tok-1\"}"))
     assert oxide.nav.Stack.current(rt.state.nav) is .AgentList
-    assert surf.window.rect_of(hl_root().child("home_bar").child("home_bar_action")) is .Some(_)
+    // The bar's account button is the control that is always there;
+    // while the first page is in flight the bar has no hire action.
+    assert surf.window.rect_of(hl_root().child("home_bar").child("home_bar_account")) is .Some(_)
+    assert surf.window.rect_of(hl_root().child("home_bar").child("home_bar_action")) is .None
     assert surf.window.rect_of(hl_root().child("list_loading")) is .Some(_)
     // The tick that lands the agent list (a fresh account's page,
     // in the harness's current shape): the loaded empty state is
