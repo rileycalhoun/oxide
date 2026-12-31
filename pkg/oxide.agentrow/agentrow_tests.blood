@@ -1,0 +1,312 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Tests for oxide.agentrow: pure resolution tests for the signal rules
+/// (name weight, the status slot's word and colour, trailing-signal
+/// presence, large-mode geometry), then oxide.test harness tests over two
+/// tiny apps — one drawing four rows through oxide.list the way the home
+/// screen will, one drawing a default and a large-text row directly — for
+/// rendering, trailing order, whole-row presses, and the large-text
+/// arrangement. The harness cannot read element text or accessibility
+/// names, so the status slot's exact word is asserted in the pure tests
+/// through `Paint.status_text`, and the harness asserts presence and
+/// geometry only.
+namespace oxide.agentrow
+
+fn plain() -> Row {
+    Row { name: "Agent", status: "Idle", preview: "All quiet", time: "2h", unsent: 0u64, unread: false, needs_you: false, failed: false, large_text: false }
+}
+
+// ---- Pure resolution tests (no rendering) ----
+
+test "the name is body size, weight 400 read and 500 unread, in both appearances" {
+    for t in [oxide.theme.Theme.dark(), oxide.theme.Theme.light()] {
+        let read = resolve(t, plain())
+        assert read.name_font.size_pt == t.body.size_pt
+        assert read.name_font.face == ui.FACE_REGULAR
+        assert read.name_fg == t.text
+        assert read.name_h == t.body.size_pt * t.body.line_height
+        let unread_row = plain()
+        unread_row.unread = true
+        let unread = resolve(t, unread_row)
+        assert unread.name_font.face == ui.FACE_MEDIUM
+        assert unread.name_font.size_pt == t.body.size_pt
+    }
+}
+
+test "the status slot: plain word muted, needs-you replaces it, failed keeps its words in error" {
+    for t in [oxide.theme.Theme.dark(), oxide.theme.Theme.light()] {
+        let p = resolve(t, plain())
+        assert p.status_text == "Idle"
+        assert p.status_fg == t.muted_text
+        assert p.status_font.size_pt == t.secondary.size_pt
+
+        let waiting = plain()
+        waiting.status = "Working"
+        waiting.needs_you = true
+        let w = resolve(t, waiting)
+        // The settled words replace the status word in its place, in the
+        // full text colour so they stand out from a muted status.
+        assert w.status_text == NEEDS_YOU_WORD
+        assert w.status_text == "Needs you"
+        assert w.status_fg == t.text
+
+        let failed = plain()
+        failed.status = "Failed to start"
+        failed.failed = true
+        failed.needs_you = true
+        let f = resolve(t, failed)
+        // A failed start counts as needs-you for ordering but keeps its own
+        // words on the row, in the error colour (sections 24 and 34).
+        assert f.status_text == "Failed to start"
+        assert f.status_fg == t.error
+    }
+}
+
+test "trailing signals show exactly when they exist: count only with unsent, dot only unread" {
+    let t = oxide.theme.Theme.dark()
+    let p = resolve(t, plain())
+    assert !p.show_count && !p.show_dot
+    let busy = plain()
+    busy.unsent = 3u64
+    busy.unread = true
+    let b = resolve(t, busy)
+    assert b.show_count && b.show_dot
+    let sent = plain()
+    sent.unread = true
+    let s = resolve(t, sent)
+    assert !s.show_count && s.show_dot
+}
+
+test "preview and time are one step below the name, and large mode doubles the preview and moves the time" {
+    for t in [oxide.theme.Theme.dark(), oxide.theme.Theme.light()] {
+        let line_h = t.secondary.size_pt * t.secondary.line_height
+        let p = resolve(t, plain())
+        assert p.preview_font.size_pt == t.secondary.size_pt
+        assert p.time_font.size_pt == t.secondary.size_pt
+        assert p.preview_fg == t.muted_text && p.time_fg == t.muted_text
+        assert p.preview_h == line_h
+        assert !p.time_under_name
+        assert p.min_h == t.min_target
+        assert p.pad_x == t.space_lg && p.pad_y == t.space_sm
+        let large = plain()
+        large.large_text = true
+        let l = resolve(t, large)
+        assert l.preview_h == 2.0 * line_h
+        assert l.time_under_name
+    }
+}
+
+// ---- Harness tests (oxide.test) ----
+
+@derive(Copy, Eq, Show)
+enum TestMsg {
+    Open(u64)
+}
+
+/// The four home-list shapes: a plain read row, an unread row with unsent
+/// messages waiting, a needs-you row, and a failed start (which is also
+/// needs-you for ordering but keeps its own words).
+fn agent_data(i: u64) -> Row {
+    if i == 0u64 {
+        Row { name: "Idle Agent", status: "Idle", preview: "All quiet here", time: "2h", unsent: 0u64, unread: false, needs_you: false, failed: false, large_text: false }
+    } else if i == 1u64 {
+        Row { name: "Busy Agent", status: "Working", preview: "The deploy finished and the full summary is ready for you to read", time: "5m", unsent: 3u64, unread: true, needs_you: false, failed: false, large_text: false }
+    } else if i == 2u64 {
+        Row { name: "Waiting Agent", status: "Working", preview: "One question before I continue", time: "12m", unsent: 0u64, unread: false, needs_you: true, failed: false, large_text: false }
+    } else {
+        Row { name: "Stuck Agent", status: "Failed to start", preview: "The VM did not answer", time: "1d", unsent: 0u64, unread: false, needs_you: true, failed: true, large_text: false }
+    }
+}
+
+fn row_key(i: u64) -> str {
+    let s = std.text.with_capacity(12u64)
+    s.push("agent_")
+    std.text.push_u64(mut s, i)
+    s
+}
+
+/// Draw one agent row by name from the list's rows closure: the shape real
+/// callers use, per oxide.list's caller pattern.
+fn draw_agent(mut v: ui.View<TestMsg>, t: oxide.theme.Theme, i: u64) {
+    row(mut v, t, row_key(i), agent_data(i), TestMsg.Open(i))
+}
+
+@derive(Copy, Eq, Show)
+struct HomeApp {
+    opens: u64 = 0u64
+    last: u64 = 99u64
+}
+
+impl oxide.app.App<TestMsg> for HomeApp {
+    fn draw(s: HomeApp, mut v: ui.View<TestMsg>) {
+        let _ = s
+        let t = oxide.theme.Theme.dark()
+        let root_st = v.style(ui.Style { bg: .Some(t.surface) })
+        v.col("home_app", ui.Box { style: root_st, w: .Fill, h: .Fill }) { mut v =>
+            oxide.list.list(mut v, t, "agents") { mut v =>
+                for i in 0..4u64 {
+                    draw_agent(mut v, t, i)
+                }
+            }
+        }
+    }
+
+    fn on_event(mut s: HomeApp, ev: oxide.app.Event, mut host: oxide.app.Host) {
+        let _ = s
+        let _ = ev
+        let _ = host
+    }
+
+    fn update(mut s: HomeApp, msg: TestMsg, mut cmds: oxide.app.Cmds<TestMsg>) {
+        let _ = cmds
+        match msg {
+            .Open(i) => {
+                s.opens += 1u64
+                s.last = i
+            }
+        }
+    }
+}
+
+@derive(Copy, Eq, Show)
+struct LargeApp {
+    opens: u64 = 0u64
+}
+
+impl oxide.app.App<TestMsg> for LargeApp {
+    fn draw(s: LargeApp, mut v: ui.View<TestMsg>) {
+        let _ = s
+        let t = oxide.theme.Theme.dark()
+        let root_st = v.style(ui.Style { bg: .Some(t.surface) })
+        v.col("large_app", ui.Box { style: root_st, w: .Fill, h: .Fill }) { mut v =>
+            let a = agent_data(1u64)
+            row(mut v, t, "row_a", a, TestMsg.Open(0u64))
+            let b = agent_data(1u64)
+            b.large_text = true
+            row(mut v, t, "row_b", b, TestMsg.Open(1u64))
+        }
+    }
+
+    fn on_event(mut s: LargeApp, ev: oxide.app.Event, mut host: oxide.app.Host) {
+        let _ = s
+        let _ = ev
+        let _ = host
+    }
+
+    fn update(mut s: LargeApp, msg: TestMsg, mut cmds: oxide.app.Cmds<TestMsg>) {
+        let _ = cmds
+        match msg {
+            .Open(_) => s.opens += 1u64
+        }
+    }
+}
+
+fn boot_home() -> (oxide.app.Runtime<HomeApp, TestMsg>, oxide.test.Harness<TestMsg>) {
+    let rt: oxide.app.Runtime<HomeApp, TestMsg> = oxide.app.Runtime.new(HomeApp {}, 360.0, 480.0)
+    let harness = oxide.test.Harness.new<TestMsg>(512u64, 360.0, 480.0)
+    (move rt, move harness)
+}
+
+fn boot_large() -> (oxide.app.Runtime<LargeApp, TestMsg>, oxide.test.Harness<TestMsg>) {
+    let rt: oxide.app.Runtime<LargeApp, TestMsg> = oxide.app.Runtime.new(LargeApp {}, 360.0, 480.0)
+    let harness = oxide.test.Harness.new<TestMsg>(512u64, 360.0, 480.0)
+    (move rt, move harness)
+}
+
+fn home_row(i: u64) -> ui.Id {
+    ui.Id.root().child("home_app").child("agents").child(row_key(i))
+}
+
+/// Element id of `suffix` under row `i`'s second-line container (the
+/// default arrangement's `"<key>_sub"` row).
+fn sub_el(i: u64, suffix: str) -> ui.Id {
+    let rk = row_key(i)
+    home_row(i).child(std.text.concat(rk, "_sub")).child(std.text.concat(rk, suffix))
+}
+
+/// Element id of `suffix` under row `i`'s head line.
+fn head_el(i: u64, suffix: str) -> ui.Id {
+    let rk = row_key(i)
+    home_row(i).child(std.text.concat(rk, "_head")).child(std.text.concat(rk, suffix))
+}
+
+fn press_at(mut h: oxide.test.Harness<TestMsg>, mut rt: oxide.app.Runtime<HomeApp, TestMsg>, id: ui.Id) {
+    let r = h.expect_rect(id)
+    let _ = h.down(mut rt, r.x + r.w / 2.0, r.y + r.h / 2.0)
+    let _ = h.up(mut rt, r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+test "rows render name, status, preview, and time through the list, at the target floor" {
+    let (rt, h) = boot_home()
+    let _ = h.step(mut rt)
+    let t = oxide.theme.Theme.dark()
+    for i in 0..4u64 {
+        assert h.expect_rect(home_row(i)).h >= t.min_target
+        assert h.has(head_el(i, "_name"))
+        assert h.has(head_el(i, "_time"))
+        assert h.has(sub_el(i, "_status"))
+        assert h.has(sub_el(i, "_preview"))
+    }
+}
+
+test "the unread row shows the count and the dot in the fixed trailing order, and no other row does" {
+    let (rt, h) = boot_home()
+    let _ = h.step(mut rt)
+    let count = sub_el(1u64, "_count")
+    let dot = sub_el(1u64, "_dot")
+    assert h.has(count)
+    assert h.has(count.child("agent_1_count_count"))
+    assert h.has(dot)
+    let cr = h.expect_rect(count)
+    let dr = h.expect_rect(dot)
+    let name_r = h.expect_rect(head_el(1u64, "_name"))
+    // Fixed order: the count comes before the dot, and both trail on the
+    // second line, below the name line.
+    assert cr.x < dr.x
+    assert cr.y > name_r.y && dr.y > name_r.y
+    // The plain, needs-you, and failed rows carry neither signal element.
+    for i in [0u64, 2u64, 3u64] {
+        assert !h.has(sub_el(i, "_count"))
+        assert !h.has(sub_el(i, "_dot"))
+    }
+}
+
+test "a press anywhere on the row delivers the caller's message once" {
+    let (rt, h) = boot_home()
+    let _ = h.step(mut rt)
+    // On the unread dot: the deepest signal element is still the row's press.
+    press_at(mut h, mut rt, sub_el(1u64, "_dot"))
+    assert rt.state.opens == 1u64 && rt.state.last == 1u64
+    // On the preview text of the plain row.
+    press_at(mut h, mut rt, sub_el(0u64, "_preview"))
+    assert rt.state.opens == 2u64 && rt.state.last == 0u64
+    // On the name of the failed row.
+    press_at(mut h, mut rt, head_el(3u64, "_name"))
+    assert rt.state.opens == 3u64 && rt.state.last == 3u64
+}
+
+test "large text moves the time under the name and gives the preview two lines" {
+    let (rt, h) = boot_large()
+    let _ = h.step(mut rt)
+    let t = oxide.theme.Theme.dark()
+    let line_h = t.secondary.size_pt * t.secondary.line_height
+    let root = ui.Id.root().child("large_app")
+    // Default row: the time shares the name's line, at its right; the
+    // preview is one line tall.
+    let a = root.child("row_a")
+    let a_name = h.expect_rect(a.child("row_a_head").child("row_a_name"))
+    let a_time = h.expect_rect(a.child("row_a_head").child("row_a_time"))
+    assert a_time.x > a_name.x
+    assert a_time.y >= a_name.y && a_time.y < a_name.y + a_name.h
+    assert h.expect_rect(a.child("row_a_sub").child("row_a_preview")).h == line_h
+    // Large row: the time is fully under the name, and the preview box is
+    // two lines tall.
+    let b = root.child("row_b")
+    let b_name = h.expect_rect(b.child("row_b_head").child("row_b_name"))
+    let b_time = h.expect_rect(b.child("row_b_time"))
+    assert b_time.y >= b_name.y + b_name.h
+    assert b_time.x == b_name.x
+    let b_preview = h.expect_rect(b.child("row_b_tail").child("row_b_preview"))
+    assert b_preview.h == 2.0 * line_h
+    assert b_preview.y > b_time.y
+}
