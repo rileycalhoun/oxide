@@ -13,7 +13,7 @@ fn startup_app() -> TerminalApp needs { std.sys.Env, std.sys.Fs, pty.PtySys, std
     app
 }
 
-pub fn main() -> u8 {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.FsSys, pty.PtySys, std.os.Libc, ui.WindowHost } {
     provide {
         std.sys.SystemEnv,
         std.sys.SystemFs,

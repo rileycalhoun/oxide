@@ -28,12 +28,9 @@
 /// the label carries the form, never colour alone (section 26), and
 /// the form change is announced by the label change itself.
 ///
-/// State split: the caller owns everything stateful — the whole
-/// `ui.TextField` (handed in at draw time; changes arrive through the
-/// `send` closure and the caller applies them with
-/// `ui.TextField.apply_change`, exactly as for oxide.field), the
-/// run state, the agent's name, the voice state, the recognizer, and
-/// the send pipeline. Sending is section 11's: the
+/// State split: the caller owns everything stateful — the field state
+/// (below), the run state, the agent's name, the voice state, the
+/// recognizer, and the send pipeline. Sending is section 11's: the
 /// composer only delivers the caller's send message. The idempotency
 /// key, the outbox lane, and the one automatic retry are the caller's,
 /// and the caller clears the field when it sends, which is what
@@ -41,34 +38,81 @@
 /// presentation only: the row's layout, the morph rule, and the
 /// settled labels.
 ///
-/// The field is oxide.field in its Text variant, under the caller's
-/// `label` (the label is the entry's accessible label and placeholder,
-/// as in oxide.field; the sections settle no composer label wording,
-/// so the words are the caller's). Section 35 settles that the field
-/// grows to a few lines, then scrolls inside itself; Blood v0.0.22
-/// cannot honour that yet (see the shortcut note in the code below),
-/// so the entry is the field's
-/// settled one-line form at the 48dp floor, and long text scrolls
-/// horizontally inside it with the caret kept visible — the engine's
-/// own line scroll. No growth cap is invented: the sections settle
-/// "a few lines" without a number, and there is no number to apply to
-/// a single-line field.
+/// Two field forms, one row. `composer` is the original form: the
+/// field is oxide.field in its Text variant over a caller-owned
+/// `ui.TextField`, handed in at draw time; changes arrive through the
+/// `send` closure and the caller applies them with
+/// `ui.TextField.apply_change`, exactly as for oxide.field.
+/// `composer_multiline` is the growing form (section 35: the field
+/// grows to a few lines, then scrolls inside itself): the field is
+/// Blood's platform field (`ui.View.platform_field`) declared
+/// multiline, and the caller owns that field's own state triple —
+/// the value, a `ui.doc.Selection`, and a revision the caller bumps
+/// on its own writes — which is the state shape the engine defines
+/// for platform-edited fields (ui.android's `Editor` carries the
+/// same triple). The platform field emits no `FieldChange`s: on a
+/// host with a platform editor the editor owns input while the field
+/// is focused and the caller folds the editor's whole-value writes
+/// back into its triple between frames. The two forms share the row,
+/// the morph, the voice button, and the element ids; a caller picks
+/// the form its host can edit (see the limits below).
+///
+/// Growth, in the multiline form: the engine gives draw code no
+/// (text, width) wrapped-line measurement — `View.measure_text` is a
+/// single-line advance, in v0.0.28 as in v0.0.22 — so the caller
+/// counts the value's display lines at the field's width, and the
+/// caret's display line, and hands both in, the kit's
+/// caller-counts-lines pattern from oxide.streamtext and
+/// oxide.activity. `resolve_growth` turns those counts into the
+/// field's declared geometry as plain data: the visible line count
+/// (the value's lines, capped at `MAX_GROW_LINES`), the field box
+/// height, the whole field column's height (label, gap, and box —
+/// the height a caller declares for the composer in a layout, the
+/// way oxide.msglist rows are declared), and the resting scroll
+/// offset that keeps the caret's line inside the capped window.
+/// Past the cap the box stops growing and the content scrolls
+/// inside it by that offset; while the platform editor is focused
+/// it keeps the caret visible itself (`follow_caret`), and the
+/// declared offset governs the resting paint.
+///
+/// Remaining engine limits, named plainly. (1) The multiline form's
+/// text entry is the host's platform editor — on Android, the
+/// native editor Blood's ui.android ships in v0.0.28, whose message
+/// keyboard gives the touch keyboard's Enter its line break (the
+/// settled touch half of section 35's keyboard rule) and which
+/// reports its own grown height while it is up. A host with no
+/// platform editor — the desktop shells, the headless harness, and
+/// oxide's vendored Android host, which is still Blood v0.0.22 and
+/// predates that editor — paints the multiline field's wrapped
+/// value at the declared geometry but cannot take input into it;
+/// on those hosts the single-line form is the entry that works.
+/// (2) The single-line form still cannot grow or take a committed
+/// line break: the Scene's editing core normalizes every IME commit
+/// and paste through `ui.field_single_line` before a `FieldChange`
+/// exists for the app to see, and `ui.TextField` normalizes again
+/// on apply, so touch Enter in that form inserts a space, exactly
+/// as step 14 recorded. (3) Blood's document editor
+/// (`ui.View.editor` over a `ui.doc.Document`) renders wrapped
+/// multiline text, but the Scene routes no input to multiline
+/// fields and oxide.app gives an app no Scene handle with which to
+/// drive `Scene.edit_document`, so it cannot be a component's field
+/// today; if oxide.app grows that path, the multiline form can move
+/// onto it.
 ///
 /// Keyboard (section 35, confirmed by Riley): Enter on a hardware
-/// keyboard sends; on the touch keyboard it inserts a line break. The
-/// hardware half is real here. `ui.TextField` passes Return to the
-/// containing form, and while the action is an enabled Send the
-/// composer declares a scoped `ui.View.key` binding for plain Enter
-/// (no modifiers) that delivers the caller's send message — the same
-/// message the button delivers. The binding is declared only in that
-/// form, so Enter in the Stop form does nothing, Enter while Send is
-/// disabled does nothing, and Enter never stops a run. The touch half
-/// cannot be honoured in v0.0.22: an on-screen keyboard's Enter
-/// arrives as IME-committed text, not as a `ui.KeyIn` key event, so
-/// the binding never sees it, and the single-line field normalizes
-/// the committed break to a space — touch Enter neither sends nor
-/// breaks a line here; it inserts a space. Both halves land properly
-/// with the multiline field named in the shortcut note.
+/// keyboard sends; on the touch keyboard it inserts a line break.
+/// The hardware half is real in both forms. While the action is an
+/// enabled Send the composer declares a scoped `ui.View.key` binding
+/// for plain Enter (no modifiers) that delivers the caller's send
+/// message — the same message the button delivers. The binding is
+/// declared only in that form, so Enter in the Stop form does
+/// nothing, Enter while Send is disabled does nothing, and Enter
+/// never stops a run. The touch half belongs to the multiline form's
+/// platform editor, per limit (1) above.
+///
+/// The field's `label` is the entry's accessible label and
+/// placeholder in both forms, as in oxide.field; the sections settle
+/// no composer label wording, so the words are the caller's.
 ///
 /// Voice: the voice button is drawn when the caller supplies a voice
 /// state, between the field and the action. Draw order is focus
@@ -82,20 +126,22 @@
 /// draws beside the composer, as oxide.voicebutton's header records;
 /// it is not part of this row.
 ///
-/// Element ids: the row is the caller's `key`; the field is
-/// `"<key>_field"` (oxide.field's own children hang under it), the
-/// voice button is `"<key>_voice"`, and the action is `"<key>_action"`
-/// with its label at `"<key>_action_label"`. The component declares no
-/// animation of its own — the morph is a label and form change, not a
+/// Element ids: the row is the caller's `key`; the field column is
+/// `"<key>_field"` with the label at `"<key>_field_label"` and the
+/// entry at `"<key>_field_input"` (oxide.field's own ids in the
+/// single-line form), the voice button is `"<key>_voice"`, and the
+/// action is `"<key>_action"` with its label at
+/// `"<key>_action_label"`. The component declares no animation of
+/// its own — the morph is a label and form change, not a
 /// transition — so reduced-motion hosts lose nothing.
 namespace oxide.composer
 
-// shortcut: the entry is Blood v0.0.22's single-line field (ui.TextField
-// normalizes line breaks to spaces, and ui.View.text_field declares a
-// .SingleLine field), so section 35's grow-to-a-few-lines field does not
-// exist to build on. Upgrade when Blood ships a multiline text field:
-// cap the entry at the settled few lines, scroll inside it past the cap,
-// and let touch-keyboard Enter insert its line break.
+// shortcut: the row's two field forms split on what the host can edit —
+// the Scene-edited single-line field everywhere, the platform-edited
+// multiline field where a platform editor exists (Android). Upgrade
+// when oxide.app can drive Blood's document editor (Scene.edit_document
+// from an app's update), or the platform editor reaches every host the
+// kit runs on: fold the row back to one form on the winner.
 
 /// The Send form's settled label (sections 26 and 35).
 pub const SEND_LABEL: str = "Send"
@@ -103,6 +149,13 @@ pub const SEND_LABEL: str = "Send"
 /// The Stopping form's settled label (section 26): what the button
 /// reads, disabled, while a stop is in flight.
 pub const STOPPING_LABEL: str = "Stopping…"
+
+/// The growth cap for the multiline form's field (section 35 settles
+/// "a few lines" without a number): the field box grows with the
+/// value up to this many display lines, then stops growing and
+/// scrolls inside itself. Named here so the number is a component
+/// decision in one place, like oxide.activity's OUTPUT_CAP_LINES.
+pub const MAX_GROW_LINES: u64 = 5
 
 /// The Stop form's settled label (section 26): "Stop [agent name]'s
 /// run", with the caller's agent name in it verbatim.
@@ -178,6 +231,76 @@ pub fn resolve_action(
     }
 }
 
+/// The multiline field's resolved geometry, from the caller's line
+/// counts. Kept as plain data so the growth rule is testable without
+/// rendering a frame.
+@derive(Copy)
+pub struct Growth {
+    /// Display lines visible in the box: the value's lines, at
+    /// least one, at most `MAX_GROW_LINES`.
+    pub visible_lines: u64
+    /// The field box's declared height: the theme's target floor at
+    /// one line (the single-line entry's height), plus one body line
+    /// per further visible line.
+    pub field_h: f32
+    /// The whole field column's declared height — label line, gap,
+    /// and field box — for a caller declaring the composer's height
+    /// in a surrounding layout.
+    pub height: f32
+    /// The resting scroll offset inside the box, in points: zero
+    /// while the value fits, and past the cap just enough that the
+    /// caret's line is the last visible line.
+    pub scroll_y: f32
+}
+
+/// Resolve the multiline field's geometry from the caller's counts:
+/// `lines` is the value's display lines at the field's width
+/// (wrapped lines, hard breaks included) and `caret_line` is the
+/// caret's display line, both 0-based counts the caller makes
+/// because the engine offers draw code no wrapped-line measurement.
+pub fn resolve_growth(t: oxide.theme.Theme, lines: u64, caret_line: u64) -> Growth {
+    let line_h = t.body.size_pt * t.body.line_height
+    let total = if lines == 0 { 1 } else { lines }
+    let visible = if total > MAX_GROW_LINES { MAX_GROW_LINES } else { total }
+    let content_h = visible.to_f32() * line_h + 2.0 * t.space_sm
+    let field_h = if content_h > t.min_target { content_h } else { t.min_target }
+    let first = if caret_line < visible { 0 } else { caret_line + 1 - visible }
+    let max_first = total - visible
+    let first = if first > max_first { max_first } else { first }
+    Growth {
+        visible_lines: visible,
+        field_h,
+        height: oxide.field.resolve(t, .None).label_h + t.space_xs + field_h,
+        scroll_y: first.to_f32() * line_h,
+    }
+}
+
+/// Draw the row's tail after the field: the voice button when the
+/// caller supplies a voice state, then the one morphing action
+/// button. Shared by both field forms so the tail exists once.
+fn voice_and_action<Msg>(
+    mut v: ui.View<Msg>,
+    t: oxide.theme.Theme,
+    key: str,
+    action: ActionPaint,
+    voice: Option<oxide.voicebutton.State>,
+    move on_send: Msg,
+    move on_stop: Msg,
+    move on_voice_start: Msg,
+    move on_voice_stop: Msg,
+) {
+    if voice is .Some(vs) {
+        let voice_key = std.text.concat(key, "_voice")
+        oxide.voicebutton.button(mut v, t, voice_key, vs, on_voice_start, on_voice_stop)
+    }
+    let action_key = std.text.concat(key, "_action")
+    let action_msg = match action.form {
+        .Stop => on_stop,
+        _ => on_send,
+    }
+    oxide.button.button(mut v, t, action_key, action.label, .None, action.variant, action.enabled, action_msg)
+}
+
 /// Draw the composer row under `key`: the field (Fill width), the
 /// voice button when the caller supplies a voice state, and the one
 /// morphing action button, bottom-aligned so the buttons sit on the
@@ -214,15 +337,82 @@ pub fn composer<Msg: std.Clone>(
         }
         let field_key = std.text.concat(inner_key, "_field")
         oxide.field.field(mut v, t, field_key, label, state, oxide.field.Variant.Text, .None, send)
-        if voice is .Some(vs) {
-            let voice_key = std.text.concat(inner_key, "_voice")
-            oxide.voicebutton.button(mut v, t, voice_key, vs, on_voice_start, on_voice_stop)
+        voice_and_action(mut v, t, inner_key, action, voice, on_send, on_stop, on_voice_start, on_voice_stop)
+    }
+}
+
+/// Draw the composer row with the growing multiline field: the same
+/// row, morph, voice button, and ids as `composer`, with the field
+/// in its platform-edited multiline form. The caller owns the field
+/// state triple — `value`, `selection`, and `rev`, the revision it
+/// bumps on its own writes — plus the send pipeline as in
+/// `composer`; the caller clears the value (and bumps `rev`) when it
+/// sends. `lines` and `caret_line` are the caller's display-line
+/// counts for `value` at the field's width (see `resolve_growth`).
+/// The action press and the Enter binding behave exactly as in
+/// `composer`. The field takes its input from the host's platform
+/// editor; see the header for which hosts that reaches.
+pub fn composer_multiline<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    t: oxide.theme.Theme,
+    key: str,
+    label: str,
+    value: str,
+    selection: ui.doc.Selection,
+    rev: u64,
+    lines: u64,
+    caret_line: u64,
+    run: RunState,
+    agent_name: str,
+    voice: Option<oxide.voicebutton.State>,
+    move on_send: Msg,
+    move on_stop: Msg,
+    move on_voice_start: Msg,
+    move on_voice_stop: Msg,
+) {
+    let action = resolve_action(t, run, !value.is_empty(), agent_name)
+    let g = resolve_growth(t, lines, caret_line)
+    let p = oxide.field.resolve(t, .None)
+    // The layout closure works from a clone of `key`: a closure may not capture a
+    // value that is also passed as a direct argument of the same call.
+    let inner_key = key.clone()
+    v.row(key, ui.Box { w: .Fill, h: .Hug, align: .End, gap: t.space_sm }) { mut v =>
+        if action.form is .Send && action.enabled {
+            v.key(ui.KeyIn.Enter, ui.Mods {}, on_send.clone())
         }
-        let action_key = std.text.concat(inner_key, "_action")
-        let action_msg = match action.form {
-            .Stop => on_stop,
-            _ => on_send,
+        let field_key = std.text.concat(inner_key, "_field")
+        v.col(field_key, ui.Box { w: .Fill, h: .Hug, gap: t.space_xs }) { mut v =>
+            let label_st = v.style(ui.Style {
+                color: .Some(p.label_fg),
+                font: p.label_font,
+                clip_children: true,
+            })
+            let lk = std.text.concat(field_key, "_label")
+            v.text_box(lk, label, .Fill, .Fixed { pt: p.label_h }, label_st)
+            let input_key = std.text.concat(field_key, "_input")
+            let fid = v.scope_id().child(input_key)
+            let field_st = v.style(ui.Style {
+                bg: .Some(p.bg),
+                border: .Some(p.border),
+                pressed_border: .Some(p.focus_border),
+                border_w: 1.0,
+                radius: p.radius,
+                pad: ui.Insets.xy(t.space_md, t.space_sm),
+                color: .Some(p.input_fg),
+                font: p.input_font,
+                focus_for: fid,
+                clip_children: true,
+            })
+            let spec = ui.FieldSpec {
+                w: .Fill,
+                h: .Fixed { pt: g.field_h },
+                font: .Some(p.input_font),
+                style: field_st,
+                scroll_y: g.scroll_y,
+                follow_caret: true,
+            }
+            v.platform_field_with_hint(input_key, label, label, value, selection, rev, true, spec)
         }
-        oxide.button.button(mut v, t, action_key, action.label, .None, action.variant, action.enabled, action_msg)
+        voice_and_action(mut v, t, inner_key, action, voice, on_send, on_stop, on_voice_start, on_voice_stop)
     }
 }

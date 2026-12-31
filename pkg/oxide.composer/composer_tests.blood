@@ -301,6 +301,260 @@ test "the voice button renders when a voice state is supplied and is absent when
     assert !h.has(voice_id())
 }
 
+// ---- Pure growth tests (the multiline form's geometry) ----
+
+test "the multiline field starts at the single-line entry's height and grows one body line at a time" {
+    for t in [oxide.theme.Theme.dark(), oxide.theme.Theme.light()] {
+        let line_h = t.body.size_pt * t.body.line_height
+        let one = resolve_growth(t, 1, 0)
+        assert one.visible_lines == 1
+        // One line is the 48dp floor — the same height as the
+        // single-line form's entry (oxide.field's resolved height).
+        assert one.field_h == t.min_target
+        assert one.field_h == oxide.field.resolve(t, .None).height
+        assert one.scroll_y == 0.0
+        // An empty value still declares one line.
+        assert resolve_growth(t, 0, 0).field_h == one.field_h
+        // The box is padding plus lines, floored at the target: one
+        // line's content (41.2) sits under the floor, and past the
+        // floor each further line adds exactly one body line.
+        let two = resolve_growth(t, 2, 0)
+        assert two.visible_lines == 2
+        assert two.field_h == 2.0 * line_h + 2.0 * t.space_sm
+        let three = resolve_growth(t, 3, 0)
+        assert three.field_h == 3.0 * line_h + 2.0 * t.space_sm
+        // The declared column height is label, gap, and box, so a
+        // caller can declare the composer's height in its layout.
+        assert one.height == oxide.field.resolve(t, .None).label_h + t.space_xs + one.field_h
+        assert three.height == oxide.field.resolve(t, .None).label_h + t.space_xs + three.field_h
+    }
+}
+
+test "growth stops at MAX_GROW_LINES and the box height holds at the cap" {
+    for t in [oxide.theme.Theme.dark(), oxide.theme.Theme.light()] {
+        let at_cap = resolve_growth(t, MAX_GROW_LINES, 0)
+        assert at_cap.visible_lines == MAX_GROW_LINES
+        let past = resolve_growth(t, MAX_GROW_LINES + 1, 0)
+        assert past.visible_lines == MAX_GROW_LINES
+        assert past.field_h == at_cap.field_h
+        let way_past = resolve_growth(t, 40, 0)
+        assert way_past.visible_lines == MAX_GROW_LINES
+        assert way_past.field_h == at_cap.field_h
+        assert way_past.height == at_cap.height
+    }
+}
+
+test "past the cap the resting scroll keeps the caret's line visible, and only the caret's line" {
+    for t in [oxide.theme.Theme.dark(), oxide.theme.Theme.light()] {
+        let line_h = t.body.size_pt * t.body.line_height
+        // Nothing scrolls while the value fits the cap, wherever the
+        // caret is.
+        assert resolve_growth(t, 3, 2).scroll_y == 0.0
+        assert resolve_growth(t, MAX_GROW_LINES, MAX_GROW_LINES - 1).scroll_y == 0.0
+        // Caret on the last line of a long value: the window ends at
+        // the caret, so it scrolls by the hidden lines above it.
+        let end = resolve_growth(t, 8, 7)
+        assert end.scroll_y == (8 - MAX_GROW_LINES).to_f32() * line_h
+        // Caret back at the top: no scroll, even in a long value.
+        assert resolve_growth(t, 8, 0).scroll_y == 0.0
+        // Caret just past the window: scrolls by exactly the overflow.
+        let mid = resolve_growth(t, 8, MAX_GROW_LINES)
+        assert mid.scroll_y == 1.0 * line_h
+        // The window never scrolls past the value's own end.
+        let clamped = resolve_growth(t, 6, 5)
+        assert clamped.scroll_y == (6 - MAX_GROW_LINES).to_f32() * line_h
+    }
+}
+
+// ---- Harness tests for the multiline form ----
+
+enum MultiMsg {
+    SetText(str, u64, u64)
+    ClearText
+    Send
+    Stop
+    VoiceStart
+    VoiceStop
+    StartRun
+    EndRun
+    VoiceIdle
+    VoiceNone
+}
+
+/// The multiline chat app: the caller-owned field triple (value,
+/// selection, revision) plus the caller's display-line counts, as
+/// the real chat screen keeps them. SetText stands in for the
+/// platform editor's whole-value writes and the caller's own writes
+/// (dictation, clear-on-send): each bumps the revision, as an app
+/// write does in the engine's platform-field protocol.
+struct MultiApp {
+    value: str = ""
+    selection: ui.doc.Selection = ui.doc.Selection {}
+    rev: u64 = 0u64
+    lines: u64 = 1u64
+    caret_line: u64 = 0u64
+    run: RunState = .Idle
+    voice: Option<oxide.voicebutton.State> = .None
+    sends: u64 = 0u64
+    stops: u64 = 0u64
+    voice_starts: u64 = 0u64
+    voice_stops: u64 = 0u64
+}
+
+impl oxide.app.App<MultiMsg> for MultiApp {
+    fn draw(s: MultiApp, mut v: ui.View<MultiMsg>) {
+        let t = oxide.theme.Theme.dark()
+        let root_st = v.style(ui.Style { bg: .Some(t.surface) })
+        v.col("chat_app", ui.Box { style: root_st, w: .Fill, h: .Fill, align: .Start, justify: .Start }) { mut v =>
+            composer_multiline(
+                mut v, t, "composer", "Message", s.value, s.selection, s.rev, s.lines, s.caret_line,
+                s.run, "Ada", s.voice,
+                MultiMsg.Send, MultiMsg.Stop, MultiMsg.VoiceStart, MultiMsg.VoiceStop,
+            )
+        }
+    }
+
+    fn on_event(mut s: MultiApp, ev: oxide.app.Event, mut host: oxide.app.Host) {
+        let _ = s
+        let _ = ev
+        let _ = host
+    }
+
+    fn update(mut s: MultiApp, msg: MultiMsg, mut cmds: oxide.app.Cmds<MultiMsg>) {
+        let _ = cmds
+        match msg {
+            .SetText(text, lines, caret) => {
+                s.value = text.clone()
+                s.lines = lines
+                s.caret_line = caret
+                s.rev += 1u64
+            }
+            .ClearText => {
+                s.value = ""
+                s.lines = 1u64
+                s.caret_line = 0u64
+                s.rev += 1u64
+            }
+            .Send => s.sends += 1u64
+            .Stop => {
+                s.stops += 1u64
+                s.run = .Stopping
+            }
+            .VoiceStart => s.voice_starts += 1u64
+            .VoiceStop => s.voice_stops += 1u64
+            .StartRun => s.run = .Running
+            .EndRun => s.run = .Idle
+            .VoiceIdle => s.voice = .Some(oxide.voicebutton.State.Idle)
+            .VoiceNone => s.voice = .None
+        }
+    }
+}
+
+fn boot_multi() -> (oxide.app.Runtime<MultiApp, MultiMsg>, oxide.test.Harness<MultiMsg>) {
+    let rt: oxide.app.Runtime<MultiApp, MultiMsg> = oxide.app.Runtime.new(MultiApp {}, 360.0, 480.0)
+    let harness = oxide.test.Harness.new<MultiMsg>(512u64, 360.0, 480.0)
+    (move rt, move harness)
+}
+
+fn field_col_id() -> ui.Id { composer_id().child("composer_field") }
+
+fn press_multi(mut h: oxide.test.Harness<MultiMsg>, mut rt: oxide.app.Runtime<MultiApp, MultiMsg>, id: ui.Id) {
+    let r = h.expect_rect(id)
+    let _ = h.down(mut rt, r.x + r.w / 2.0, r.y + r.h / 2.0)
+    let _ = h.up(mut rt, r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+test "the multiline field grows with the value to the cap, and the cap holds in the layout" {
+    let (rt, h) = boot_multi()
+    let t = oxide.theme.Theme.dark()
+    let _ = h.step(mut rt)
+    assert h.has(entry_id())
+    assert h.expect_rect(entry_id()).h == resolve_growth(t, 1, 0).field_h
+    assert h.expect_rect(field_col_id()).h == resolve_growth(t, 1, 0).height
+    let _ = h.dispatch(mut rt, MultiMsg.SetText("one\ntwo\nthree", 3, 2))
+    let _ = h.step(mut rt)
+    assert h.expect_rect(entry_id()).h == resolve_growth(t, 3, 2).field_h
+    assert h.expect_rect(field_col_id()).h == resolve_growth(t, 3, 2).height
+    let _ = h.dispatch(mut rt, MultiMsg.SetText("a\nb\nc\nd\ne", MAX_GROW_LINES, 4))
+    let _ = h.step(mut rt)
+    assert h.expect_rect(entry_id()).h == resolve_growth(t, MAX_GROW_LINES, 4).field_h
+    // Nine lines declare the same box as five: past the cap the
+    // content scrolls inside the box instead of growing it. The
+    // scroll offset itself is asserted in the pure tests through
+    // resolve_growth; the harness cannot read a field's slide.
+    let _ = h.dispatch(mut rt, MultiMsg.SetText("a\nb\nc\nd\ne\nf\ng\nh\ni", 9, 8))
+    let _ = h.step(mut rt)
+    assert h.expect_rect(entry_id()).h == resolve_growth(t, MAX_GROW_LINES, 4).field_h
+    assert h.expect_rect(field_col_id()).h == resolve_growth(t, MAX_GROW_LINES, 4).height
+}
+
+test "line breaks live in the multiline stored value, verbatim" {
+    let (rt, h) = boot_multi()
+    let _ = h.step(mut rt)
+    let text = "first line\nsecond line\n\nfourth line"
+    let _ = h.dispatch(mut rt, MultiMsg.SetText(text.clone(), 4, 3))
+    let _ = h.step(mut rt)
+    // The caller's value is never rewritten by the component: the
+    // breaks the platform editor committed stay breaks (the
+    // single-line form's engine would have made them spaces).
+    assert rt.state.value == text
+    assert rt.state.rev == 1u64
+    let t = oxide.theme.Theme.dark()
+    assert h.expect_rect(entry_id()).h == resolve_growth(t, 4, 3).field_h
+}
+
+test "the morph behaves the same in the multiline form" {
+    let (rt, h) = boot_multi()
+    let _ = h.dispatch(mut rt, MultiMsg.StartRun)
+    let _ = h.step(mut rt)
+    // Empty field during a run: Stop.
+    press_multi(mut h, mut rt, action_id())
+    assert rt.state.stops == 1u64
+    assert rt.state.sends == 0u64
+    let _ = h.dispatch(mut rt, MultiMsg.EndRun)
+    let _ = h.dispatch(mut rt, MultiMsg.StartRun)
+    let _ = h.step(mut rt)
+    // Text present during the run: the same button is Send.
+    let _ = h.dispatch(mut rt, MultiMsg.SetText("follow up", 1, 0))
+    let _ = h.step(mut rt)
+    press_multi(mut h, mut rt, action_id())
+    assert rt.state.sends == 1u64
+    assert rt.state.stops == 1u64
+    // The caller clears the value when it sends; the run is still
+    // active, so the button returns to Stop.
+    let _ = h.dispatch(mut rt, MultiMsg.ClearText)
+    let _ = h.step(mut rt)
+    press_multi(mut h, mut rt, action_id())
+    assert rt.state.stops == 2u64
+    assert rt.state.sends == 1u64
+}
+
+test "hardware Enter sends in the multiline form, and the voice button composes as before" {
+    let (rt, h) = boot_multi()
+    let _ = h.step(mut rt)
+    assert !h.has(voice_id())
+    let _ = h.dispatch(mut rt, MultiMsg.VoiceIdle)
+    let _ = h.step(mut rt)
+    assert h.has(voice_id())
+    press_multi(mut h, mut rt, voice_id())
+    assert rt.state.voice_starts == 1u64
+    let _ = h.dispatch(mut rt, MultiMsg.VoiceNone)
+    let _ = h.dispatch(mut rt, MultiMsg.SetText("hello", 1, 0))
+    let _ = h.step(mut rt)
+    assert !h.has(voice_id())
+    press_multi(mut h, mut rt, entry_id())
+    let _ = h.key(mut rt, ui.KeyIn.Enter, ui.Mods {})
+    assert rt.state.sends == 1u64
+    // During a run with an empty field the button is Stop, and Enter
+    // never stops a run, in this form either.
+    let _ = h.dispatch(mut rt, MultiMsg.ClearText)
+    let _ = h.dispatch(mut rt, MultiMsg.StartRun)
+    let _ = h.step(mut rt)
+    let _ = h.key(mut rt, ui.KeyIn.Enter, ui.Mods {})
+    assert rt.state.stops == 0u64
+    assert rt.state.sends == 1u64
+}
+
 test "long text stays in the one-line entry at the floor height, with the full value kept" {
     let (rt, h) = boot()
     let _ = h.step(mut rt)

@@ -195,7 +195,7 @@ pub fn Cmds.send<Msg>(mut c: Cmds<Msg>, move msg: Msg) { c.ui_cmds.send(move msg
 pub fn Cmds.after<Msg>(mut c: Cmds<Msg>, delay: std.time.Duration, move msg: Msg) { c.ui_cmds.after(delay, move msg) }
 pub fn Cmds.focus<Msg>(mut c: Cmds<Msg>, key: ui.Id) { c.ui_cmds.focus(key) }
 pub fn Cmds.fullscreen<Msg>(mut c: Cmds<Msg>) { c.ui_cmds.fullscreen() }
-pub fn Cmds.animate<Msg>(mut c: Cmds<Msg>, key: ui.Id, prop: ui.Prop, to: f32, token: ui.motion.Token) { c.ui_cmds.animate(key, prop, to, token) }
+pub fn Cmds.animate<Msg>(mut c: Cmds<Msg>, key: ui.Id, prop: ui.Prop, to: f32, token: motion.Token) { c.ui_cmds.animate(key, prop, to, token) }
 
 pub fn Cmds.quit<Msg>(mut c: Cmds<Msg>) { c.host.push(HostEffect.Quit) }
 pub fn Cmds.copy_text<Msg>(mut c: Cmds<Msg>, text: str) { c.host.push(HostEffect.Copy(text.clone())) }

@@ -2,10 +2,10 @@
 Workspace {
     members: ["pkg/oxide", "pkg/oxide.app", "pkg/oxide.test", "pkg/oxide.theme", "pkg/oxide.button", "pkg/oxide.field", "pkg/oxide.dialog", "pkg/oxide.appbar", "pkg/oxide.badge", "pkg/oxide.list", "pkg/oxide.agentrow", "pkg/oxide.msglist", "pkg/oxide.streamtext", "pkg/oxide.activity", "pkg/oxide.statusline", "pkg/oxide.voicebutton", "pkg/oxide.composer", "pkg/oxide.conncard", "pkg/oxide.nav", "apps/terminal", "tools/oxide", "hosts/android"]
     grants: [
-        Grant { via: ["ui.terminal", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-        Grant { via: ["ui.terminal", "http", "schedule"], caps: [.Clock] }
-        Grant { via: ["ui.terminal", "http", "tls"], caps: [.Fs] }
-        Grant { via: ["ui.terminal", "http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { via: ["ui.terminal", "http"], source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Grant { via: ["ui.terminal", "http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["ui.terminal", "http", "tls"], source: .Blood, caps: [.Fs] }
+        Grant { via: ["ui.terminal", "http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
     ]
-    toolchain: "0.0.23"
+    toolchain: "0.0.28"
 }

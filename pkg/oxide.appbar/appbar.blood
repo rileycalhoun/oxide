@@ -135,7 +135,7 @@ pub fn bar<Msg>(
     key: str,
     title: str,
     insets: ui.Insets,
-    action: Option<Action<Msg>>,
+    move action: Option<Action<Msg>>,
     move on_overflow: Msg,
 ) {
     let p = resolve(t, insets)
