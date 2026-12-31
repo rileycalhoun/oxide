@@ -38,6 +38,7 @@ Android Kotlin host glue, and build tooling.
 | oxide.theme | pkg/oxide.theme | One resolved token set (type scale, spacing steps, colour roles for dark and light) that every kit component reads; a product sets the accent and the font only |
 | oxide.button | pkg/oxide.button | The kit Button: variant and enabled state resolved to paint from oxide.theme tokens, drawn as one focusable row with a real text label and an optional leading icon glyph |
 | oxide.field | pkg/oxide.field | The kit Form field: label, entry, and inline error line resolved to paint from oxide.theme tokens; caller-owned `ui.TextField` state, with the password variant masked at draw time and its changes translated back to real coordinates |
+| oxide.dialog | pkg/oxide.dialog | The kit Dialog: scrim and centred panel resolved to paint from oxide.theme tokens; confirm and destructive confirm forms compose oxide.button, and the safeguard forms compose oxide.field with an exact-match gate on the action button |
 | terminal | apps/terminal | Terminal app: tabs, recursive splits, palette, settings, config/keybindings, selection/copy/paste, search, IME, shell integration, Kitty media sync |
 | terminal.android | hosts/android | Android NativeActivity Blood entry + Kotlin Activity/View host + narrow JNI bridge + vendored Blood Android C host |
 | oxide.tool | tools/oxide | Blood CLI for test, Android APK build/sign, macOS app bundle build |

@@ -1,0 +1,16 @@
+/// Oxide kit Dialog component (Phase 3 kit): modal confirm, destructive confirm, and
+/// safeguard dialogs built on oxide.theme tokens, oxide.button, and oxide.field.
+Package {
+    name: "oxide.dialog"
+    version: "0.1.0"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "oxide.theme" }
+        Dep { name: "oxide.button" }
+        Dep { name: "oxide.field" }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+    test_deps: [Dep { name: "oxide.app" }, Dep { name: "oxide.test" }]
+}
