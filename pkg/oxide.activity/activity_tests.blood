@@ -1,0 +1,292 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Tests for oxide.activity: pure tests first — the token mapping (pinned
+/// against oxide.msglist's Activity paint, so the two packages cannot
+/// drift), the summary's settled form, the done count, and the declared-
+/// height arithmetic (collapse hides the done lines, failed lines always
+/// count, the detail region caps) — then oxide.test harness tests over a
+/// tiny chat app whose last history row is the activity block, drawn with
+/// `row` inside a real oxide.msglist: the collapsed shape, the summary
+/// press expanding the done lines in call order, the failed line's press
+/// opening its detail, and the detail region's cap.
+namespace oxide.activity
+
+// ---- Pure tests (no rendering) ----
+
+/// f32-close: the height arithmetic is exact in intent, but differences
+/// of products land a few ulps apart, so growth assertions compare with
+/// a small tolerance. (Identical formulas are still asserted exactly.)
+fn near(a: f32, b: f32) -> bool { a - b < 0.001 && b - a < 0.001 }
+
+test "paint matches the message list's activity paint, in both appearances" {
+    for t in [oxide.theme.Theme.dark(), oxide.theme.Theme.light()] {
+        let p = resolve(t)
+        let act = oxide.msglist.row_paint(t, .Activity)
+        // The lines: secondary step, muted — the Activity kind's paint,
+        // resolved from the same tokens.
+        assert p.fg == act.fg && p.text_h == act.text_h
+        assert p.font.size_pt == act.font.size_pt && p.font.face == act.font.face
+        assert p.gap == oxide.msglist.resolve(t).gap
+        // The failed line: same step, the error colour behind its words.
+        assert p.failed_fg == t.error
+        // The detail: one step further down, capped at the named count.
+        assert p.detail_font.size_pt == t.caption.size_pt && p.detail_font.face == t.caption.face
+        assert p.detail_h == t.caption.size_pt * t.caption.line_height
+        assert p.cap_h == OUTPUT_CAP_LINES.to_f32() * p.detail_h
+        // Press rows meet the target floor; spacing is the token steps.
+        assert p.min_h == t.min_target
+        assert p.line_gap == t.space_xs
+    }
+}
+
+test "summary text is the settled form, singular and plural" {
+    assert summary_text(0u64) == "0 calls done"
+    assert summary_text(1u64) == "1 call done"
+    assert summary_text(2u64) == "2 calls done"
+    assert summary_text(12u64) == "12 calls done"
+}
+
+test "done count counts done lines only, never failed ones" {
+    let lines: Vec<Line> = [
+        Line { text: "Read a file", failed: false, detail: .None },
+        Line { text: "Tests failed (exit 1)", failed: true, detail: .None },
+        Line { text: "Ran the tests", failed: false, detail: .None },
+    ]
+    assert done_count(lines) == 2u64
+    assert done_count([]) == 0u64
+}
+
+test "block height: collapse hides done lines, failed lines always count, the detail caps" {
+    for t in [oxide.theme.Theme.dark(), oxide.theme.Theme.light()] {
+        let p = resolve(t)
+        let base = block_h(t, false, Counts { done_items: 0u64, done_lines: 0u64, failed: 0u64, detail_lines: 0u64 })
+        // Collapsed with nothing else: the summary row at the floor plus
+        // the trailing gap.
+        assert near(base, p.min_h + p.gap)
+        // Collapsed ignores the done counts entirely — same formula path,
+        // asserted exactly.
+        assert block_h(t, false, Counts { done_items: 3u64, done_lines: 3u64, failed: 0u64, detail_lines: 0u64 }) == base
+        // Expanded adds the done lines and one spacing step per line.
+        let expanded = block_h(t, true, Counts { done_items: 3u64, done_lines: 3u64, failed: 0u64, detail_lines: 0u64 })
+        assert near(expanded - base, 3.0 * p.text_h + 3.0 * p.line_gap)
+        // Each failed line adds a floor-height row and its spacing.
+        let failed = block_h(t, false, Counts { done_items: 0u64, done_lines: 0u64, failed: 2u64, detail_lines: 0u64 })
+        assert near(failed - base, 2.0 * p.min_h + 2.0 * p.line_gap)
+        // The detail region: declared lines at the caption step, capped.
+        assert near(detail_region_h(t, 3u64), 3.0 * p.detail_h)
+        assert detail_region_h(t, 1000u64) == p.cap_h
+        let capped = block_h(t, false, Counts { done_items: 0u64, done_lines: 0u64, failed: 0u64, detail_lines: 1000u64 })
+        let at_cap = block_h(t, false, Counts { done_items: 0u64, done_lines: 0u64, failed: 0u64, detail_lines: OUTPUT_CAP_LINES })
+        assert capped == at_cap
+    }
+}
+
+// ---- Harness tests (oxide.test) ----
+
+@derive(Copy, Eq, Show)
+enum TestMsg {
+    Scrolled { dy: f32 }
+    Jump
+    ToggleSummary
+    ToggleDetail { ix: u64 }
+}
+
+fn on_scroll_msg(dy: f32) -> TestMsg { TestMsg.Scrolled { dy } }
+
+fn on_detail_msg(ix: u64) -> TestMsg { TestMsg.ToggleDetail { ix } }
+
+/// The caller's lines for the tiny chat: three done calls and one failed
+/// call, in call order, the failed one in the middle of the list. The
+/// detail rides on the failed line exactly while the caller has it open.
+fn activity_lines(detail_open: bool, detail_lines: u64) -> Vec<Line> {
+    let detail: Option<Detail> = if detail_open {
+        .Some(Detail {
+            command: "blood test pkg/oxide.activity",
+            output: "fail cases=1: assert failed\nlisted=4 picked=4 passed=3 failed=1",
+            lines: detail_lines,
+        })
+    } else {
+        .None
+    }
+    [
+        Line { text: "Read design/26-activity-lines-and-stop.md", failed: false, detail: .None },
+        Line { text: "Ran the tests", failed: false, detail: .None },
+        Line { text: "Tests failed (exit 1)", failed: true, detail },
+        Line { text: "Edited pkg/oxide.activity/activity.blood", failed: false, detail: .None },
+    ]
+}
+
+fn app_counts(detail_open: bool, detail_lines: u64) -> Counts {
+    Counts {
+        done_items: 3u64,
+        done_lines: 3u64,
+        failed: 1u64,
+        detail_lines: if detail_open { detail_lines } else { 0u64 },
+    }
+}
+
+/// The tiny chat: one finished agent row, then the activity block as the
+/// last history row. The app owns the lines, the expanded flag, and the
+/// open detail (the component's state split) and keeps the row's
+/// declared height current with `block_h` through the list state's
+/// `grow_last`, as the real chat screen will while a run is live.
+struct ChatApp {
+    msgs: oxide.msglist.State
+    expanded: bool = false
+    detail_open: bool = false
+    detail_lines: u64 = 3u64
+    toggles: u64 = 0u64
+    detail_toggles: u64 = 0u64
+    last_detail: Option<u64> = .None
+}
+
+priv fn draw_chat_row(mut v: ui.View<TestMsg>, t: oxide.theme.Theme, expanded: bool, detail_open: bool, detail_lines: u64, i: u64) {
+    match i {
+        0u64 => oxide.msglist.text_row(mut v, t, .Agent, i, "Working through the list now."),
+        _ => row(mut v, t, i, activity_lines(detail_open, detail_lines), expanded, TestMsg.ToggleSummary, on_detail_msg),
+    }
+}
+
+impl oxide.app.App<TestMsg> for ChatApp {
+    fn draw(s: ChatApp, mut v: ui.View<TestMsg>) {
+        let t = oxide.theme.Theme.dark()
+        let expanded = s.expanded
+        let detail_open = s.detail_open
+        let detail_lines = s.detail_lines
+        let root_st = v.style(ui.Style { bg: .Some(t.surface) })
+        v.col("chat_app", ui.Box { style: root_st, w: .Fill, h: .Fill }) { mut v =>
+            oxide.msglist.draw(mut v, t, "history", s.msgs, on_scroll_msg, TestMsg.Jump) { mut v, first, end =>
+                for i in first..end {
+                    draw_chat_row(mut v, t, expanded, detail_open, detail_lines, i)
+                }
+            }
+        }
+    }
+
+    fn on_event(mut s: ChatApp, ev: oxide.app.Event, mut host: oxide.app.Host) {
+        let _ = s
+        let _ = ev
+        let _ = host
+    }
+
+    fn update(mut s: ChatApp, msg: TestMsg, mut cmds: oxide.app.Cmds<TestMsg>) {
+        let _ = cmds
+        let t = oxide.theme.Theme.dark()
+        match msg {
+            .Scrolled { dy } => { let _ = s.msgs.scroll_by(dy) }
+            .Jump => s.msgs.jump_to_latest(),
+            .ToggleSummary => {
+                s.toggles += 1u64
+                s.expanded = !s.expanded
+                s.msgs.grow_last(block_h(t, s.expanded, app_counts(s.detail_open, s.detail_lines)))
+            }
+            .ToggleDetail { ix } => {
+                s.detail_toggles += 1u64
+                s.last_detail = .Some(ix)
+                s.detail_open = !s.detail_open
+                s.msgs.grow_last(block_h(t, s.expanded, app_counts(s.detail_open, s.detail_lines)))
+            }
+        }
+    }
+}
+
+fn boot(detail_lines: u64) -> (oxide.app.Runtime<ChatApp, TestMsg>, oxide.test.Harness<TestMsg>) {
+    let t = oxide.theme.Theme.dark()
+    let app = ChatApp { msgs: oxide.msglist.State.new(480.0), detail_lines }
+    app.msgs.append([
+        oxide.msglist.text_row_h(t, .Agent, 1u64),
+        block_h(t, false, app_counts(false, detail_lines)),
+    ])
+    let rt: oxide.app.Runtime<ChatApp, TestMsg> = oxide.app.Runtime.new(app, 360.0, 480.0)
+    let harness = oxide.test.Harness.new<TestMsg>(512u64, 360.0, 480.0)
+    (move rt, move harness)
+}
+
+fn block_id() -> ui.Id {
+    ui.Id.root().child("chat_app").child("history").child("history_list").index(1u64)
+}
+
+fn el(suffix: str) -> ui.Id { block_id().child(suffix) }
+
+fn press_at(mut h: oxide.test.Harness<TestMsg>, mut rt: oxide.app.Runtime<ChatApp, TestMsg>, id: ui.Id) {
+    let r = h.expect_rect(id)
+    let _ = h.down(mut rt, r.x + r.w / 2.0, r.y + r.h / 2.0)
+    let _ = h.up(mut rt, r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+test "collapsed: the summary sits at the target floor, the failed line is listed, done lines are hidden" {
+    let t = oxide.theme.Theme.dark()
+    let (rt, h) = boot(3u64)
+    let _ = h.step(mut rt)
+    assert rt.state.msgs.count() == 2u64
+    // The summary row is there, exactly the floor tall, words inside it.
+    assert h.has(el("summary"))
+    assert h.has(el("summary").child("summary_text"))
+    assert h.expect_rect(el("summary")).h == t.min_target
+    // The failed line is listed individually, under the summary.
+    assert h.has(el("line2"))
+    assert h.has(el("line2").child("line2_text"))
+    assert h.expect_rect(el("line2")).h == t.min_target
+    assert h.expect_rect(el("line2")).y > h.expect_rect(el("summary")).y
+    // The done lines are not drawn while collapsed, and no detail is open.
+    assert !h.has(el("line0"))
+    assert !h.has(el("line1"))
+    assert !h.has(el("line3"))
+    assert !h.has(el("detail2"))
+}
+
+test "pressing the summary expands the done lines in call order, and pressing again collapses" {
+    let (rt, h) = boot(3u64)
+    let _ = h.step(mut rt)
+    press_at(mut h, mut rt, el("summary"))
+    assert rt.state.toggles == 1u64
+    let _ = h.step(mut rt)
+    // Every line is drawn now, in call order: done, done, failed, done.
+    for suffix in ["line0", "line1", "line2", "line3"] {
+        assert h.has(el(suffix))
+    }
+    assert h.expect_rect(el("line0")).y < h.expect_rect(el("line1")).y
+    assert h.expect_rect(el("line1")).y < h.expect_rect(el("line2")).y
+    assert h.expect_rect(el("line2")).y < h.expect_rect(el("line3")).y
+    // The done lines are not press targets: pressing one delivers nothing.
+    press_at(mut h, mut rt, el("line1"))
+    assert rt.state.toggles == 1u64 && rt.state.detail_toggles == 0u64
+    // A second summary press collapses the done lines again; the failed
+    // line stays.
+    press_at(mut h, mut rt, el("summary"))
+    assert rt.state.toggles == 2u64
+    let _ = h.step(mut rt)
+    assert !h.has(el("line0"))
+    assert h.has(el("line2"))
+}
+
+test "pressing the failed line opens its detail with the command and output, and pressing again closes it" {
+    let t = oxide.theme.Theme.dark()
+    let (rt, h) = boot(3u64)
+    let _ = h.step(mut rt)
+    press_at(mut h, mut rt, el("line2"))
+    assert rt.state.detail_toggles == 1u64 && rt.state.last_detail == .Some(2u64)
+    let _ = h.step(mut rt)
+    let detail = el("detail2")
+    assert h.has(detail)
+    assert h.has(detail.child("detail2_cmd"))
+    assert h.has(detail.child("detail2_out"))
+    // The region is exactly the declared height for three detail lines.
+    assert near(h.expect_rect(detail).h, detail_region_h(t, 3u64))
+    press_at(mut h, mut rt, el("line2"))
+    assert rt.state.detail_toggles == 2u64
+    let _ = h.step(mut rt)
+    assert !h.has(el("detail2"))
+}
+
+test "the detail region is capped however much output the caller declares" {
+    let t = oxide.theme.Theme.dark()
+    let p = resolve(t)
+    let (rt, h) = boot(500u64)
+    let _ = h.step(mut rt)
+    press_at(mut h, mut rt, el("line2"))
+    let _ = h.step(mut rt)
+    // Five hundred declared lines of output: the region is the cap,
+    // not a point more.
+    assert near(h.expect_rect(el("detail2")).h, p.cap_h)
+}
