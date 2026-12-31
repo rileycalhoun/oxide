@@ -79,21 +79,10 @@ jobs:
         run: |
           set -eu
           for d in apps/*/; do
-            if [ -f "${d}package.blood" ]; then
+            if [ -f "${d}package.blood" ] && ls ${d}*_tests.blood >/dev/null 2>&1; then
               echo "== blood test $d"
               blood test "$d"
             fi
-          done
-
-      - name: Diagnose pkg/oxide tests (temporary)
-        if: always()
-        env:
-          BLOOD_CC: ${{ github.workspace }}/tools/ci/blood-cc-clang
-        run: |
-          blood test pkg/oxide > /tmp/test-out.txt 2>&1 || true
-          grep -v '^ok' /tmp/test-out.txt | head -50 | while IFS= read -r line; do
-            clean=$(printf '%s' "$line" | tr -d '%' | cut -c1-200)
-            echo "::error::TESTOUT: $clean"
           done
 
       - name: blood test (packages)
@@ -101,11 +90,13 @@ jobs:
           BLOOD_CC: ${{ github.workspace }}/tools/ci/blood-cc-clang
         run: |
           set -eu
-          fail=0
+          # Only packages with test files run: blood test exits nonzero for
+          # a package with no tests ("refused: no matching tests"), and
+          # pkg/oxide is a facade whose tests live in the packages it
+          # re-exports.
           for d in pkg/*/; do
-            if [ -f "${d}package.blood" ]; then
+            if [ -f "${d}package.blood" ] && ls ${d}*_tests.blood >/dev/null 2>&1; then
               echo "== blood test $d"
-              blood test "$d" || { fail=1; echo "::error::blood test failed for $d"; }
+              blood test "$d"
             fi
           done
-          exit $fail
