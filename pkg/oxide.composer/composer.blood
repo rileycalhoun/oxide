@@ -1,0 +1,228 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Oxide kit Composer (oxide.composer): the chat input (sections 25, 35,
+/// and 27): one text field, the voice button, and one morphing action
+/// button, composed from oxide.field, oxide.voicebutton, and
+/// oxide.button. That is all the row holds: no model picker (section 00
+/// settles that models come only from the router, and the composer
+/// shows no model name), and no second action beside the morphing one.
+///
+/// The morph (sections 26 and 35, in Riley's revised form): outside a
+/// run the action is Send. During a run it is Stop while the field is
+/// empty, and Send as soon as there is text, typed or dictated,
+/// returning to Stop when the text is sent or cleared and the run is
+/// still active. Labels follow the form: "Send", or "Stop [agent
+/// name]'s run" — section 26's one stop label, with the caller's agent
+/// name in it verbatim. The form is a pure function of the run state
+/// and the field's text (`resolve_action`), so the rule is testable
+/// without rendering a frame. Section 26 also settles the tap on Stop:
+/// the button disables at once and reads "Stopping…" while the stop
+/// is in flight. That is the resolution's third form; the caller's
+/// run state (one `RunState` value, so a stop in flight outside a run
+/// cannot be expressed) moves to `.Stopping` on the stop tap and back
+/// to `.Idle` when the run ends. Send is enabled exactly while the
+/// field has text (empty means zero
+/// characters; any trimming is the caller's), and a disabled Send
+/// attaches no press handler, so a press delivers nothing. The variant
+/// does not change across the morph — Primary in every form — because
+/// the label carries the form, never colour alone (section 26), and
+/// the form change is announced by the label change itself.
+///
+/// State split: the caller owns everything stateful — the whole
+/// `ui.TextField` (handed in at draw time; changes arrive through the
+/// `send` closure and the caller applies them with
+/// `ui.TextField.apply_change`, exactly as for oxide.field), the
+/// run state, the agent's name, the voice state, the recognizer, and
+/// the send pipeline. Sending is section 11's: the
+/// composer only delivers the caller's send message. The idempotency
+/// key, the outbox lane, and the one automatic retry are the caller's,
+/// and the caller clears the field when it sends, which is what
+/// returns a running composer to its Stop form. The component owns
+/// presentation only: the row's layout, the morph rule, and the
+/// settled labels.
+///
+/// The field is oxide.field in its Text variant, under the caller's
+/// `label` (the label is the entry's accessible label and placeholder,
+/// as in oxide.field; the sections settle no composer label wording,
+/// so the words are the caller's). Section 35 settles that the field
+/// grows to a few lines, then scrolls inside itself; Blood v0.0.22
+/// cannot honour that yet (see the shortcut note in the code below),
+/// so the entry is the field's
+/// settled one-line form at the 48dp floor, and long text scrolls
+/// horizontally inside it with the caret kept visible — the engine's
+/// own line scroll. No growth cap is invented: the sections settle
+/// "a few lines" without a number, and there is no number to apply to
+/// a single-line field.
+///
+/// Keyboard (section 35, confirmed by Riley): Enter on a hardware
+/// keyboard sends; on the touch keyboard it inserts a line break. The
+/// hardware half is real here. `ui.TextField` passes Return to the
+/// containing form, and while the action is an enabled Send the
+/// composer declares a scoped `ui.View.key` binding for plain Enter
+/// (no modifiers) that delivers the caller's send message — the same
+/// message the button delivers. The binding is declared only in that
+/// form, so Enter in the Stop form does nothing, Enter while Send is
+/// disabled does nothing, and Enter never stops a run. The touch half
+/// cannot be honoured in v0.0.22: an on-screen keyboard's Enter
+/// arrives as IME-committed text, not as a `ui.KeyIn` key event, so
+/// the binding never sees it, and the single-line field normalizes
+/// the committed break to a space — touch Enter neither sends nor
+/// breaks a line here; it inserts a space. Both halves land properly
+/// with the multiline field named in the shortcut note.
+///
+/// Voice: the voice button is drawn when the caller supplies a voice
+/// state, between the field and the action. Draw order is focus
+/// order: field, voice, action (section 35). With no state supplied
+/// the row holds no voice button at all; with `.Unavailable`,
+/// oxide.voicebutton itself draws nothing. The transcript never
+/// passes through this component: the caller applies it to the field
+/// state as ordinary text, where it flips the action to Send like
+/// typed text, and it is never auto-sent (section 27). Section 27's
+/// Cancel, shown while listening, is a separate control the caller
+/// draws beside the composer, as oxide.voicebutton's header records;
+/// it is not part of this row.
+///
+/// Element ids: the row is the caller's `key`; the field is
+/// `"<key>_field"` (oxide.field's own children hang under it), the
+/// voice button is `"<key>_voice"`, and the action is `"<key>_action"`
+/// with its label at `"<key>_action_label"`. The component declares no
+/// animation of its own — the morph is a label and form change, not a
+/// transition — so reduced-motion hosts lose nothing.
+namespace oxide.composer
+
+// shortcut: the entry is Blood v0.0.22's single-line field (ui.TextField
+// normalizes line breaks to spaces, and ui.View.text_field declares a
+// .SingleLine field), so section 35's grow-to-a-few-lines field does not
+// exist to build on. Upgrade when Blood ships a multiline text field:
+// cap the entry at the settled few lines, scroll inside it past the cap,
+// and let touch-keyboard Enter insert its line break.
+
+/// The Send form's settled label (sections 26 and 35).
+pub const SEND_LABEL: str = "Send"
+
+/// The Stopping form's settled label (section 26): what the button
+/// reads, disabled, while a stop is in flight.
+pub const STOPPING_LABEL: str = "Stopping…"
+
+/// The Stop form's settled label (section 26): "Stop [agent name]'s
+/// run", with the caller's agent name in it verbatim.
+pub fn stop_label(agent_name: str) -> str {
+    "Stop ${agent_name}'s run"
+}
+
+/// The caller's run state: whether a run is active, and whether a
+/// stop is in flight. One value, so the states the morph rule treats
+/// separately are the only ones that exist — there is no flag pair in
+/// which a stop could be in flight outside a run.
+@derive(Copy, Eq, Show)
+pub enum RunState {
+    /// No run is active.
+    Idle
+    /// A run is active.
+    Running
+    /// A run is active and a stop is in flight (the stop tap has
+    /// landed; the run has not ended yet).
+    Stopping
+}
+
+/// Which form the one action button is in.
+@derive(Copy, Eq, Show)
+pub enum Form {
+    /// Send: outside a run, or during a run while the field has text.
+    /// Enabled exactly while the field has text.
+    Send
+    /// Stop: during a run while the field is empty. Always enabled.
+    Stop
+    /// Stopping: a stop is in flight. Disabled, and delivers nothing.
+    Stopping
+}
+
+/// The action button's resolved form, label, variant, and enabled
+/// flag, plus the underlying oxide.button paint. Kept as plain data
+/// so the morph rule is testable without rendering a frame.
+pub struct ActionPaint {
+    pub form: Form
+    pub label: str
+    pub variant: oxide.button.Variant
+    pub enabled: bool
+    pub button: oxide.button.Paint
+}
+
+/// Resolve the action button's form from the run state and the
+/// field's text. While a stop is in flight the Stopping form wins
+/// over the field's text: the run is ending, and the button stays
+/// disabled until the run ends and the caller's state returns to
+/// `.Idle` or `.Running`.
+pub fn resolve_action(
+    t: oxide.theme.Theme,
+    run: RunState,
+    has_text: bool,
+    agent_name: str,
+) -> ActionPaint {
+    let variant = oxide.button.Variant.Primary
+    let (form, label, enabled) = match run {
+        .Stopping => (Form.Stopping, STOPPING_LABEL, false),
+        .Running => if has_text {
+            (Form.Send, SEND_LABEL, true)
+        } else {
+            (Form.Stop, stop_label(agent_name), true)
+        },
+        .Idle => (Form.Send, SEND_LABEL, has_text),
+    }
+    ActionPaint {
+        form,
+        label,
+        variant,
+        enabled,
+        button: oxide.button.resolve(t, variant, enabled),
+    }
+}
+
+/// Draw the composer row under `key`: the field (Fill width), the
+/// voice button when the caller supplies a voice state, and the one
+/// morphing action button, bottom-aligned so the buttons sit on the
+/// entry's line under the field's label. The action press delivers
+/// `on_send` in Send form and `on_stop` in Stop form; in Stopping
+/// form, and in Send form while the field is empty, the button is
+/// disabled and delivers nothing. While the action is an enabled
+/// Send, plain Enter is bound to `on_send` in the row's scope
+/// (hardware-keyboard Enter sends; see the header for the touch
+/// keyboard's gap). Field changes arrive through `send`, and the
+/// caller applies them to its `ui.TextField` state.
+pub fn composer<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    t: oxide.theme.Theme,
+    key: str,
+    label: str,
+    state: ui.TextField,
+    run: RunState,
+    agent_name: str,
+    voice: Option<oxide.voicebutton.State>,
+    send: |move ui.FieldChange| -> Msg,
+    move on_send: Msg,
+    move on_stop: Msg,
+    move on_voice_start: Msg,
+    move on_voice_stop: Msg,
+) {
+    let action = resolve_action(t, run, !state.value.is_empty(), agent_name)
+    // The layout closure works from a clone of `key`: a closure may not capture a
+    // value that is also passed as a direct argument of the same call.
+    let inner_key = key.clone()
+    v.row(key, ui.Box { w: .Fill, h: .Hug, align: .End, gap: t.space_sm }) { mut v =>
+        if action.form is .Send && action.enabled {
+            v.key(ui.KeyIn.Enter, ui.Mods {}, on_send.clone())
+        }
+        let field_key = std.text.concat(inner_key, "_field")
+        oxide.field.field(mut v, t, field_key, label, state, oxide.field.Variant.Text, .None, send)
+        if voice is .Some(vs) {
+            let voice_key = std.text.concat(inner_key, "_voice")
+            oxide.voicebutton.button(mut v, t, voice_key, vs, on_voice_start, on_voice_stop)
+        }
+        let action_key = std.text.concat(inner_key, "_action")
+        let action_msg = match action.form {
+            .Stop => on_stop,
+            _ => on_send,
+        }
+        oxide.button.button(mut v, t, action_key, action.label, .None, action.variant, action.enabled, action_msg)
+    }
+}

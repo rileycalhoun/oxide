@@ -1,0 +1,16 @@
+/// Oxide kit Composer component (Phase 3 kit): the chat input row — oxide.field text entry, the voice button, and the one morphing Send/Stop action button from sections 26 and 35 — built on oxide.field, oxide.voicebutton, oxide.button, and oxide.theme tokens.
+Package {
+    name: "oxide.composer"
+    version: "0.1.0"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "oxide.theme" }
+        Dep { name: "oxide.button" }
+        Dep { name: "oxide.field" }
+        Dep { name: "oxide.voicebutton" }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+    test_deps: [Dep { name: "oxide.app" }, Dep { name: "oxide.test" }]
+}

@@ -1,6 +1,6 @@
 /// Oxide workspace: facade, app runtime, deterministic test harness, terminal app, and Blood CLI.
 Workspace {
-    members: ["pkg/oxide", "pkg/oxide.app", "pkg/oxide.test", "pkg/oxide.theme", "pkg/oxide.button", "pkg/oxide.field", "pkg/oxide.dialog", "pkg/oxide.appbar", "pkg/oxide.badge", "pkg/oxide.list", "pkg/oxide.agentrow", "pkg/oxide.msglist", "pkg/oxide.streamtext", "pkg/oxide.activity", "pkg/oxide.statusline", "pkg/oxide.voicebutton", "apps/terminal", "tools/oxide", "hosts/android"]
+    members: ["pkg/oxide", "pkg/oxide.app", "pkg/oxide.test", "pkg/oxide.theme", "pkg/oxide.button", "pkg/oxide.field", "pkg/oxide.dialog", "pkg/oxide.appbar", "pkg/oxide.badge", "pkg/oxide.list", "pkg/oxide.agentrow", "pkg/oxide.msglist", "pkg/oxide.streamtext", "pkg/oxide.activity", "pkg/oxide.statusline", "pkg/oxide.voicebutton", "pkg/oxide.composer", "apps/terminal", "tools/oxide", "hosts/android"]
     grants: [
         Grant { via: ["ui.terminal", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Grant { via: ["ui.terminal", "http", "schedule"], caps: [.Clock] }
