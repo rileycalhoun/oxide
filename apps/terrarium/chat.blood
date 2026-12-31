@@ -1409,7 +1409,7 @@ fn composer_entry_id() -> ui.Id {
 fn draw_chat(s: TerrariumApp, mut v: ui.View<Msg>, t: oxide.theme.Theme) {
     let .Some(c) = s.chat else { return }
     let title_st = v.style(ui.Style { color: .Some(t.text), font: t.font(t.title), clip_children: true })
-    v.col("chat", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start, gap: t.space_md, pad: ui.Insets { left: t.space_lg, top: 0.0, right: t.space_lg, bottom: 0.0 } }) { mut v =>
+    v.col("chat", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start, gap: t.space_md, pad: ui.Insets { left: t.space_lg, top: s.insets.top, right: t.space_lg, bottom: s.insets.bottom } }) { mut v =>
         v.row("chat_header", ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, align: .Center, justify: .Start, gap: t.space_sm }) { mut v =>
             oxide.button.button(mut v, t, "chat_back", "Back", .None, .Secondary, true, Msg.Back)
             v.text_box("chat_title", c.name.clone(), .Fill, .Hug, title_st)

@@ -22,6 +22,33 @@ fn boot_chat() -> (oxide.app.Runtime<TerrariumApp, Msg>, oxide.test.Harness<Msg>
     (move rt, move h)
 }
 
+test "a host top inset moves the chat header below the status bar" {
+    let (rt, h) = boot_chat()
+    let header = root().child("chat").child("chat_header")
+    let plain = h.expect_rect(header)
+    assert plain.y == 0.0
+    // The Android entry writes the host's edges into state.insets
+    // (EV_EDGES); the next frame must clear the header by that much.
+    rt.state.insets = ui.Insets { left: 0.0, top: 24.0, right: 0.0, bottom: 0.0 }
+    settle(mut h, mut rt)
+    let pushed = h.expect_rect(header)
+    assert pushed.y == 24.0
+}
+
+test "a host bottom inset lifts the composer above the gesture area" {
+    let (rt, h) = boot_chat()
+    let composer = root().child("chat").child("composer")
+    let plain = h.expect_rect(composer)
+    assert plain.y + plain.h == h.height
+    // The Android entry writes the host's edges into state.insets
+    // (EV_EDGES); the next frame must lift the composer off the
+    // bottom edge by that much.
+    rt.state.insets = ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 24.0 }
+    settle(mut h, mut rt)
+    let lifted = h.expect_rect(composer)
+    assert h.height - (lifted.y + lifted.h) == 24.0
+}
+
 fn nrows(rt: oxide.app.Runtime<TerrariumApp, Msg>) -> u64 {
     match rt.state.chat {
         .Some(c) => c.rows.len(),
