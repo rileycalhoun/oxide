@@ -47,15 +47,13 @@
 /// returns focus on close. There is no draw-time focus-trap primitive beyond
 /// the overlay scoping above, and this component does not pretend otherwise.
 ///
-/// Announcements: a completed action is supposed to be announced in words
-/// (sections 29 and 36). Blood's ui does have a host primitive for it,
-/// `ui.Window.a11y_announce`, but it needs `ui.WindowHost` and oxide.app
-/// exposes no announce command or host effect, so neither this component nor
-/// its caller can reach it today. The component therefore does not announce;
-/// the announcement wording (for example "Harness Engineer deleted.") is the
-/// caller's to surface in its own UI state, and closing the gap is an
-/// oxide.app change (an announce host effect), recorded here rather than
-/// faked in draw code.
+/// Announcements: a completed action is announced in words (sections 29 and
+/// 36). The component does not announce on its own: only the caller knows
+/// when the action has actually completed (for example once a delete is
+/// confirmed). The caller returns `cmds.announce(...)` (oxide.app) from the
+/// update that completes the action, with wording such as "Harness Engineer
+/// deleted.", and oxide.app delivers it to the host's screen reader through
+/// `ui.Window.a11y_announce`.
 ///
 /// Element ids, relative to the id the caller's `key` resolves to: the panel is
 /// `"<key>_panel"`, the title `"<key>_title"`, the body `"<key>_body"`, the
