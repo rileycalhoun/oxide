@@ -1,0 +1,259 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Oxide kit Overlay (oxide.overlay): the overlay layer every modal surface in
+/// the kit renders into, plus the shared chrome they all present with. It
+/// exists because overlays used to be drawn inside the screen's layout flow —
+/// as extra children of the screen's column — so opening a menu or a dialog
+/// reflowed the page beneath it: the content above the overlay shrank to make
+/// room, the empty state jumped, and the scrim region and the page read as two
+/// differently coloured sections. The overhaul spec's first overlay rule is
+/// absolute: opening, animating, or closing an overlay never resizes,
+/// repositions, or recolours the content beneath it.
+///
+/// The mechanism is `frame`: the app declares its screen and, separately, at
+/// most the one currently active overlay, and `frame` lays them out as two
+/// layers of one root stack. A stack's children are laid out independently
+/// over the same box, back to front in declaration order, so the overlay
+/// layer's presence cannot move a single element of the screen layer. An app
+/// that draws an overlay as a child of its screen's column has opted out of
+/// the guarantee; every kit overlay (this package's popover and sheet, and
+/// oxide.dialog, which is built on this package's scrim) is drawn in the
+/// frame's overlay slot.
+///
+/// The shared chrome is the scrim container (`open_scrim`):
+/// one full-viewport overlay container in the theme's scrim colour over the
+/// stationary page, blocking input to everything beneath it. Dismissal is
+/// the same for every overlay built on it, per the spec: a press on the
+/// scrim outside the panel, Escape (which is also how hosts deliver Android
+/// Back), or the overlay's own explicit action — all delivered as the
+/// caller's one close message. The engine's authority admission scopes
+/// pointer hits and focus-owned key bindings to the topmost overlay while
+/// one is open, so the page beneath is inert.
+///
+/// Motion: overlay panels opt into the engine's enter fade (`fade_enter`),
+/// and the sheet's panel also rises (`enter_dy`). The engine resolves both
+/// against the host's motion preference: under reduced motion the geometry
+/// (the rise) snaps and the fade remains, which is the spec's rule. The
+/// scrim container itself does not fade: hit testing follows the animating
+/// opacity, so a fading scrim swallows presses anywhere on the overlay
+/// until the fade completes — the appbar menu's press tests caught exactly
+/// that — and the scrim is at full strength from the first frame while the
+/// panel carries the motion. The engine's curves are springs resolved by
+/// the engine, not duration tweens: no public style API takes a millisecond
+/// duration, so the theme's `duration_fast` / `duration_std` tokens record
+/// the design intent (fades and rises land inside 150–250ms) but do not
+/// drive the curves. Naming that gap here rather than faking a duration
+/// parameter nothing reads.
+///
+/// State split: the component owns presentation only. Whether an overlay is
+/// open, which one, and what its content says all live in the caller's app
+/// state; outcomes come back as the caller's own messages. Draw order inside
+/// an overlay is focus order, as everywhere in the kit.
+///
+/// Element ids, relative to the id the caller's `key` resolves to: the frame
+/// root and the scrim root are the key itself; the popover and sheet panels
+/// are `"<key>_panel"`, and their content is the panel's children under the
+/// caller's own keys.
+namespace oxide.overlay
+
+/// Paint and geometry for the overlay chrome, resolved from theme tokens.
+/// Kept as plain data so tests can assert the token mapping without
+/// rendering a frame.
+@derive(Copy)
+pub struct Paint {
+    pub scrim: ui.Color
+    pub panel_bg: ui.Color
+    pub panel_radius: f32
+    pub popover_pad: f32
+    // The sheet keeps at least this much scrim showing above it, however tall
+    // its content grows; the panel's height caps at what remains.
+    pub sheet_top_gap: f32
+    // How far below its resting place the sheet's panel starts, rising into
+    // place on open. Snapped away under reduced motion by the engine.
+    pub sheet_rise: f32
+    pub sheet_pad_x: f32
+    pub sheet_pad_y: f32
+}
+
+/// Resolve the overlay chrome from `t`'s tokens: the theme scrim, a
+/// raised-surface panel at the medium radius, the popover's small panel
+/// padding, and the sheet's large top gap and content padding.
+pub fn resolve(t: oxide.theme.Theme) -> Paint {
+    Paint {
+        scrim: t.scrim,
+        panel_bg: t.surface_raised,
+        panel_radius: t.radius_md,
+        popover_pad: t.space_sm,
+        sheet_top_gap: t.space_xl,
+        sheet_rise: 24.0,
+        sheet_pad_x: t.screen_margin,
+        sheet_pad_y: t.space_lg,
+    }
+}
+
+/// The two-layer root every app draws through: `screen` declares the page,
+/// `overlay` declares at most the one currently active overlay (or nothing).
+/// The two are sibling layers of one stack — each is laid out over the full
+/// window independently — so nothing the overlay layer declares can resize,
+/// reposition, or recolour anything the screen layer declared. This is the
+/// whole mechanism, and it is deliberately small: the layering guarantee is
+/// structural, not a discipline callers must remember per overlay.
+pub fn frame<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    screen: |mut ui.View<Msg>| -> (),
+    overlay: |mut ui.View<Msg>| -> (),
+) {
+    v.stack(key, ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        screen(mut v)
+        overlay(mut v)
+    }
+}
+
+/// Open the shared overlay container: a full-viewport column in the theme's
+/// scrim colour, flagged as an overlay that blocks input, with both
+/// dismissals attached to it — the Escape binding, and the scrim-press
+/// click, attached first inside the open container, which is the engine's
+/// targeting for a container that is itself clickable among clickable
+/// children. The caller draws its panel inside and ends the returned group
+/// with `v.end`. Escape and a press on the scrim outside the panel both
+/// deliver the caller's close message; the panel's own controls keep their
+/// own messages, because their elements are the deeper hit target (the
+/// appbar menu's tests pin that split). Every kit overlay — the popover and
+/// sheet below, and oxide.dialog — is built on this one container, so the
+/// scrim treatment and the dismissal pattern exist exactly once.
+///
+/// The open/end shape (rather than a body closure) is the engine's own
+/// `open_stack`/`end` idiom: a body closure passed onward through an
+/// intermediate component into a second container closure escapes its
+/// scope and the checker refuses it, so the container is opened and ended
+/// around the caller's own draw code instead. Both dismissals attach
+/// before the panel is drawn for the same reason: nothing may move out of
+/// the caller after a passed-onward closure has been invoked inside the
+/// container.
+pub fn open_scrim<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    t: oxide.theme.Theme,
+    key: str,
+    pad: ui.Insets,
+    align: ui.Align,
+    justify: ui.Justify,
+    move on_close: Msg,
+) -> ui.Group {
+    let p = resolve(t)
+    let st = v.style(ui.Style {
+        bg: .Some(p.scrim),
+        overlay: true,
+        blocks_input: true,
+        pad,
+    })
+    let g = v.open_col(key, ui.Box { style: st, w: .Fill, h: .Fill, align, justify })
+    v.key(ui.KeyIn.Escape, ui.Mods {}, on_close.clone())
+    v.on_click(on_close)
+    g
+}
+
+/// The two groups an opened panel leaves on the view: the scrim container
+/// and the panel inside it. The caller draws its content between the open
+/// call and `close_panel`, in its own scope — the open/close shape exists
+/// because a content closure an intermediate component creates cannot hold
+/// that component's own values (its item list, its form state) across a
+/// call into another component; the checker refuses the capture, and
+/// straight-line draw code in the caller's scope has no such limit.
+pub struct Panel {
+    pub scrim: ui.Group,
+    pub panel: ui.Group,
+}
+
+/// Close a panel opened by `open_popover` or `open_sheet`: end the panel
+/// first, then the scrim around it.
+pub fn close_panel<Msg>(mut v: ui.View<Msg>, move p: Panel) {
+    v.end(move p.panel)
+    v.end(move p.scrim)
+}
+
+/// Open the anchored popover: a raised panel hanging at a caller-supplied
+/// offset from the viewport's top, against the right edge inside the screen
+/// margin. The caller draws its content inside, then closes with
+/// `close_panel`. The offset is geometry the caller already owns —
+/// oxide.appbar passes its menu offset, resolved from the same insets the
+/// bar was drawn with, so the panel lands directly beneath the bar —
+/// because no draw-time accessor hands a component another element's
+/// presented rect. The panel hugs its content up to the screen margin, at
+/// the medium radius on a raised surface, with no border. Dismissal is the
+/// scrim's: outside press, Escape/Back, or the content's own actions.
+pub fn open_popover<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    t: oxide.theme.Theme,
+    key: str,
+    top: f32,
+    insets: ui.Insets,
+    min_w: f32,
+    gap: f32,
+    move on_close: Msg,
+) -> Panel {
+    let p = resolve(t)
+    let pad = ui.Insets {
+        left: t.screen_margin + insets.left,
+        top,
+        right: t.screen_margin + insets.right,
+        bottom: t.space_lg,
+    }
+    let scrim = open_scrim(mut v, t, key, pad, .End, .Start, on_close)
+    let panel_st = v.style(ui.Style {
+        bg: .Some(p.panel_bg),
+        radius: p.panel_radius,
+        pad: ui.Insets.all(p.popover_pad),
+        overlay: true,
+        clip_children: true,
+        fade_enter: true,
+    })
+    let panel_key = std.text.concat(key, "_panel")
+    let panel = v.open_col(panel_key, ui.Box { style: panel_st, w: .Hug, h: .Hug, min_w, gap })
+    Panel { scrim, panel }
+}
+
+/// Open the modal bottom sheet: a raised panel across the window's full
+/// width, resting on the bottom edge the caller names — `bottom_inset` is
+/// the keyboard's height while the keyboard is up and the host's navigation
+/// inset otherwise, so the sheet sits above the keyboard with its field and
+/// actions visible, and dismissing the keyboard leaves the sheet and its
+/// content untouched. The caller draws its content inside, then closes with
+/// `close_panel`. The panel's top corners take the medium radius; the
+/// bottom corners are square because the panel is flush with the edge it
+/// rests on. The content slot is a scroll region: the panel hugs short
+/// content, and when the content would grow past the space above the top
+/// gap the panel caps there and the content scrolls instead of compressing.
+/// The panel is described as a dialog, so screen readers treat it as the
+/// modal it is. Dismissal is the scrim's: a press on the scrim above the
+/// sheet, Escape/Back, or the content's own actions (the hire sheet's
+/// Cancel, in stage C, is one of the caller's own buttons inside the
+/// content, not chrome this component adds).
+pub fn open_sheet<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    t: oxide.theme.Theme,
+    key: str,
+    bottom_inset: f32,
+    gap: f32,
+    move on_close: Msg,
+) -> Panel {
+    let p = resolve(t)
+    let pad = ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: bottom_inset }
+    let scrim = open_scrim(mut v, t, key, pad, .Center, .End, on_close)
+    // The height the panel may grow to: the viewport above the edge it
+    // rests on, less the top gap that always stays scrim.
+    let max_h = v.height() - bottom_inset - p.sheet_top_gap
+    let panel_st = v.style(ui.Style {
+        bg: .Some(p.panel_bg),
+        radii: .Some(ui.CornerRadii.new(p.panel_radius, p.panel_radius, 0.0, 0.0)),
+        pad: ui.Insets { left: p.sheet_pad_x, top: p.sheet_pad_y, right: p.sheet_pad_x, bottom: p.sheet_pad_y },
+        overlay: true,
+        clip_children: true,
+        fade_enter: true,
+        enter_dy: p.sheet_rise,
+    })
+    let panel_key = std.text.concat(key, "_panel")
+    let panel = v.open_scroll(panel_key, ui.Box { style: panel_st, w: .Fill, h: .Hug, max_h, gap })
+    v.describe_dialog()
+    Panel { scrim, panel }
+}

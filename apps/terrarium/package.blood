@@ -8,6 +8,7 @@ Package {
         Dep { name: "oxide.theme" }
         Dep { name: "oxide.nav" }
         Dep { name: "oxide.appbar" }
+        Dep { name: "oxide.overlay" }
         Dep { name: "oxide.agentrow" }
         Dep { name: "oxide.list" }
         Dep { name: "oxide.field" }

@@ -2,7 +2,10 @@
 // Copyright 2026 Riley Calhoun
 /// Tests for oxide.appbar: pure token/inset resolution first, then oxide.test
 /// harness tests over a tiny app whose bar state (host insets, whether the menu
-/// is open) lives in the app, as real callers keep it. Selecting a menu item
+/// is open) lives in the app, as real callers keep it. The app draws through
+/// oxide.overlay's frame, the screen in one slot and the menu in the overlay
+/// slot, and one test pins the overlay rule for the menu: the bar's elements
+/// keep exactly their rects while the menu is open. Selecting a menu item
 /// closes the menu in the app's update, the documented caller pattern.
 namespace oxide.appbar
 
@@ -67,12 +70,13 @@ fn panel() -> ui.Id { menu_id().child("menu_panel") }
 impl oxide.app.App<TestMsg> for TestApp {
     fn draw(s: TestApp, mut v: ui.View<TestMsg>) {
         let t = oxide.theme.Theme.dark()
-        let root_st = v.style(ui.Style { bg: .Some(t.surface) })
-        v.stack("bar_app", ui.Box { style: root_st, w: .Fill, h: .Fill }) { mut v =>
-            v.col("content", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start }) { mut v =>
+        oxide.overlay.frame(mut v, "bar_app", { mut v =>
+            let root_st = v.style(ui.Style { bg: .Some(t.surface) })
+            v.col("content", ui.Box { style: root_st, w: .Fill, h: .Fill, align: .Start, justify: .Start }) { mut v =>
                 let action = Action { label: "Hire an agent", variant: .Primary, msg: TestMsg.Action }
                 bar(mut v, t, "bar", "Agents", s.insets, .Some(action), TestMsg.Overflow)
             }
+        }, { mut v =>
             if s.menu_open {
                 let items: Vec<Item<TestMsg>> = [
                     Item { label: "Settings", msg: TestMsg.PickA },
@@ -80,7 +84,7 @@ impl oxide.app.App<TestMsg> for TestApp {
                 ]
                 menu(mut v, t, "menu", s.insets, move items, TestMsg.Close)
             }
-        }
+        })
     }
 
     fn on_event(mut s: TestApp, ev: oxide.app.Event, mut host: oxide.app.Host) {
@@ -148,6 +152,22 @@ test "the overflow button opens the menu with the caller's items" {
     assert a.h == 48.0 && b.h == 48.0
     assert h.has(panel().child("menu_item_0").child("menu_item_0_label"))
     assert h.has(panel().child("menu_item_1").child("menu_item_1_label"))
+}
+
+test "opening the menu does not move the bar or its elements" {
+    let (rt0, h0) = boot(no_insets())
+    let _ = h0.step(mut rt0)
+    let (rt1, h1) = boot(no_insets())
+    let _ = h1.step(mut rt1)
+    press(mut h1, mut rt1, bar_id().child("bar_overflow"))
+    assert h1.has(panel())
+    // The overlay rule, pinned for the menu: every bar element keeps its
+    // exact rect from the closed frame.
+    for id in [bar_id(), bar_id().child("bar_title"), bar_id().child("bar_action"), bar_id().child("bar_overflow")] {
+        let a = h0.expect_rect(id)
+        let b = h1.expect_rect(id)
+        assert a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h
+    }
 }
 
 test "selecting an item delivers its message and the caller closes the menu" {

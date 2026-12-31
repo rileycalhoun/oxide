@@ -1,0 +1,288 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Tests for oxide.overlay: pure token resolution first, then oxide.test
+/// harness tests over a tiny app that draws through `frame` — a screen with
+/// a heading, two buttons, and a centred empty-state block — and opens a
+/// popover or a sheet in the frame's overlay slot, as real callers do. The
+/// centrepiece is the overhaul spec's first overlay rule, pinned as rect
+/// equality: the screen's elements occupy exactly the same rects with an
+/// overlay open as with it closed.
+namespace oxide.overlay
+
+// ---- Pure resolution tests (no rendering) ----
+
+test "overlay chrome resolves from the theme tokens" {
+    let t = oxide.theme.Theme.dark()
+    let p = resolve(t)
+    assert p.scrim == t.scrim
+    assert p.panel_bg == t.surface_raised
+    assert p.panel_radius == t.radius_md
+    assert p.popover_pad == t.space_sm
+    assert p.sheet_top_gap == t.space_xl
+    assert p.sheet_pad_x == t.screen_margin && p.sheet_pad_y == t.space_lg
+}
+
+// ---- Harness tests (oxide.test) ----
+
+@derive(Copy, Eq)
+enum Which {
+    None
+    Menu
+    Sheet
+}
+
+@derive(Copy, Eq)
+enum TestMsg {
+    OpenMenu
+    OpenSheet
+    Close
+    Pick
+    Bg
+}
+
+@derive(Copy)
+struct TestApp {
+    which: Which = .None
+    closes: u64 = 0u64
+    picks: u64 = 0u64
+    bg_taps: u64 = 0u64
+    sheet_inset: f32 = 0.0
+    sheet_tall: bool = false
+}
+
+fn root() -> ui.Id { ui.Id.root().child("ov_app") }
+
+fn screen_ids() -> Vec<ui.Id> {
+    let ids = Vec.new<ui.Id>()
+    ids.push(root().child("content").child("heading"))
+    ids.push(root().child("content").child("open_menu"))
+    ids.push(root().child("content").child("open_sheet"))
+    ids.push(root().child("content").child("empty").child("empty_line"))
+    ids
+}
+
+fn menu_panel() -> ui.Id { root().child("menu").child("menu_panel") }
+
+fn sheet_panel() -> ui.Id { root().child("sheet").child("sheet_panel") }
+
+fn line_key(i: u64) -> str {
+    let s = std.text.with_capacity(16u64)
+    s.push("sheet_line_")
+    std.text.push_u64(mut s, i)
+    s
+}
+
+fn draw_screen(s: TestApp, mut v: ui.View<TestMsg>, t: oxide.theme.Theme) {
+    let root_st = v.style(ui.Style { bg: .Some(t.surface) })
+    v.col("content", ui.Box { style: root_st, w: .Fill, h: .Fill, align: .Start, justify: .Start, pad: ui.Insets.all(t.space_lg), gap: t.space_md }) { mut v =>
+        let head_st = v.style(ui.Style { color: .Some(t.text), font: t.font(t.page_title), clip_children: true })
+        v.text_box("heading", "Agents", .Fill, .Hug, head_st)
+        v.button("open_menu", "More", TestMsg.OpenMenu)
+        v.button("open_sheet", "Hire", TestMsg.OpenSheet)
+        v.col("empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            let line_st = v.style(ui.Style { color: .Some(t.muted_text), font: t.font(t.body), clip_children: true })
+            v.text_box("empty_line", "No agents yet.", .Hug, .Hug, line_st)
+        }
+    }
+}
+
+fn draw_overlay(s: TestApp, mut v: ui.View<TestMsg>, t: oxide.theme.Theme) {
+    match s.which {
+        .None => {}
+        .Menu => {
+            let panel = open_popover(mut v, t, "menu", 64.0, ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 }, 200.0, t.space_xs, TestMsg.Close)
+            v.button("menu_pick", "Sign out", TestMsg.Pick)
+            close_panel(mut v, move panel)
+        }
+        .Sheet => {
+            let panel = open_sheet(mut v, t, "sheet", s.sheet_inset, t.space_md, TestMsg.Close)
+            let title_st = v.style(ui.Style { color: .Some(t.text), font: t.font(t.title), clip_children: true })
+            v.text_box("sheet_title", "Hire an agent", .Fill, .Hug, title_st)
+            if s.sheet_tall {
+                let line_st = v.style(ui.Style { color: .Some(t.text), font: t.font(t.body), clip_children: true })
+                for i in 0..30u64 {
+                    v.text_box(line_key(i), "A line of sheet content.", .Fill, .Hug, line_st)
+                }
+            }
+            v.button("sheet_action", "Hire", TestMsg.Pick)
+            close_panel(mut v, move panel)
+        }
+    }
+}
+
+impl oxide.app.App<TestMsg> for TestApp {
+    fn draw(s: TestApp, mut v: ui.View<TestMsg>) {
+        let t = oxide.theme.Theme.dark()
+        frame(mut v, "ov_app", { mut v => draw_screen(s, mut v, t) }, { mut v => draw_overlay(s, mut v, t) })
+    }
+
+    fn on_event(mut s: TestApp, ev: oxide.app.Event, mut host: oxide.app.Host) {
+        let _ = s
+        let _ = ev
+        let _ = host
+    }
+
+    fn update(mut s: TestApp, msg: TestMsg, mut cmds: oxide.app.Cmds<TestMsg>) {
+        let _ = cmds
+        match msg {
+            .OpenMenu => { s.which = .Menu }
+            .OpenSheet => { s.which = .Sheet }
+            .Close => {
+                s.closes += 1u64
+                s.which = .None
+            }
+            .Pick => { s.picks += 1u64 }
+            .Bg => { s.bg_taps += 1u64 }
+        }
+    }
+}
+
+fn boot(inset: f32, tall: bool) -> (oxide.app.Runtime<TestApp, TestMsg>, oxide.test.Harness<TestMsg>) {
+    let app = TestApp { sheet_inset: inset, sheet_tall: tall }
+    let rt: oxide.app.Runtime<TestApp, TestMsg> = oxide.app.Runtime.new(app, 360.0, 480.0)
+    let harness = oxide.test.Harness.new<TestMsg>(512u64, 360.0, 480.0)
+    (move rt, move harness)
+}
+
+/// Advance deterministic time so enter motion (the sheet's rise) settles
+/// before geometry is asserted.
+fn settle(mut h: oxide.test.Harness<TestMsg>, mut rt: oxide.app.Runtime<TestApp, TestMsg>) {
+    let now: u64 = 0u64
+    for _ in 0..24 {
+        now += 16_666_667u64
+        let _ = h.tick(mut rt, now)
+    }
+}
+
+fn press(mut h: oxide.test.Harness<TestMsg>, mut rt: oxide.app.Runtime<TestApp, TestMsg>, id: ui.Id) {
+    let r = h.expect_rect(id)
+    let _ = h.down(mut rt, r.x + r.w / 2.0, r.y + r.h / 2.0)
+    let _ = h.up(mut rt, r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+fn press_at(mut h: oxide.test.Harness<TestMsg>, mut rt: oxide.app.Runtime<TestApp, TestMsg>, x: f32, y: f32) {
+    let _ = h.down(mut rt, x, y)
+    let _ = h.up(mut rt, x, y)
+}
+
+fn assert_same_rects(h0: oxide.test.Harness<TestMsg>, h1: oxide.test.Harness<TestMsg>) {
+    for id in screen_ids() {
+        let a = h0.expect_rect(id)
+        let b = h1.expect_rect(id)
+        assert a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h
+    }
+}
+
+// ---- The invariance rule ----
+
+test "opening the popover does not move any screen element" {
+    let (rt0, h0) = boot(0.0, false)
+    let _ = h0.step(mut rt0)
+    let (rt1, h1) = boot(0.0, false)
+    let _ = h1.dispatch(mut rt1, TestMsg.OpenMenu)
+    assert h1.has(menu_panel())
+    assert_same_rects(h0, h1)
+}
+
+test "opening the sheet does not move any screen element" {
+    let (rt0, h0) = boot(0.0, false)
+    let _ = h0.step(mut rt0)
+    let (rt1, h1) = boot(0.0, false)
+    let _ = h1.dispatch(mut rt1, TestMsg.OpenSheet)
+    assert h1.has(sheet_panel())
+    assert_same_rects(h0, h1)
+}
+
+// ---- Popover ----
+
+test "the popover panel hangs at the caller's offset against the right margin" {
+    let (rt, h) = boot(0.0, false)
+    let _ = h.dispatch(mut rt, TestMsg.OpenMenu)
+    let t = oxide.theme.Theme.dark()
+    let panel = h.expect_rect(menu_panel())
+    assert panel.y == 64.0
+    assert panel.x + panel.w == 360.0 - t.screen_margin
+    assert panel.w >= 200.0
+}
+
+test "a press on the popover's content delivers its message, not the close" {
+    let (rt, h) = boot(0.0, false)
+    let _ = h.dispatch(mut rt, TestMsg.OpenMenu)
+    press(mut h, mut rt, menu_panel().child("menu_pick"))
+    assert rt.state.picks == 1u64
+    assert rt.state.closes == 0u64
+    assert h.has(menu_panel())
+}
+
+test "a press on the scrim and Escape both close the popover" {
+    let (rt, h) = boot(0.0, false)
+    let _ = h.dispatch(mut rt, TestMsg.OpenMenu)
+    press_at(mut h, mut rt, 8.0, 472.0)
+    assert rt.state.closes == 1u64
+    assert !h.has(menu_panel())
+    let _ = h.dispatch(mut rt, TestMsg.OpenMenu)
+    assert h.has(menu_panel())
+    let _ = h.key(mut rt, ui.KeyIn.Escape, ui.Mods {})
+    assert rt.state.closes == 2u64
+    assert !h.has(menu_panel())
+}
+
+// ---- Sheet ----
+
+test "the sheet rests on the bottom edge and hugs short content" {
+    let (rt, h) = boot(0.0, false)
+    let _ = h.dispatch(mut rt, TestMsg.OpenSheet)
+    settle(mut h, mut rt)
+    let t = oxide.theme.Theme.dark()
+    let panel = h.expect_rect(sheet_panel())
+    assert panel.x == 0.0 && panel.w == 360.0
+    assert panel.y + panel.h == 480.0
+    // Short content: the panel is far shorter than the space above the gap.
+    assert panel.h < 480.0 - t.space_xl
+    assert h.has(sheet_panel().child("sheet_title"))
+}
+
+test "the bottom inset lifts the sheet above the keyboard" {
+    let (rt, h) = boot(200.0, false)
+    let _ = h.dispatch(mut rt, TestMsg.OpenSheet)
+    settle(mut h, mut rt)
+    let panel = h.expect_rect(sheet_panel())
+    assert panel.y + panel.h == 480.0 - 200.0
+}
+
+test "tall sheet content caps the panel at the top gap and scrolls" {
+    let (rt, h) = boot(0.0, true)
+    let _ = h.dispatch(mut rt, TestMsg.OpenSheet)
+    settle(mut h, mut rt)
+    let t = oxide.theme.Theme.dark()
+    let panel = h.expect_rect(sheet_panel())
+    assert panel.h == 480.0 - t.space_xl
+    assert panel.y == t.space_xl
+    let first = sheet_panel().child(line_key(0))
+    let before = h.expect_rect(first)
+    let _ = h.wheel(mut rt, 180.0, 300.0, 240.0)
+    let after = h.expect_rect(first)
+    assert after.y < before.y
+}
+
+test "a press on the sheet panel does not dismiss it; the scrim above it does" {
+    let (rt, h) = boot(0.0, false)
+    let _ = h.dispatch(mut rt, TestMsg.OpenSheet)
+    settle(mut h, mut rt)
+    // On the panel, on no control: the title's centre.
+    press(mut h, mut rt, sheet_panel().child("sheet_title"))
+    assert rt.state.closes == 0u64
+    assert h.has(sheet_panel())
+    // On the scrim above the sheet.
+    press_at(mut h, mut rt, 180.0, 12.0)
+    assert rt.state.closes == 1u64
+    assert !h.has(sheet_panel())
+}
+
+test "Escape closes the sheet" {
+    let (rt, h) = boot(0.0, false)
+    let _ = h.dispatch(mut rt, TestMsg.OpenSheet)
+    let _ = h.key(mut rt, ui.KeyIn.Escape, ui.Mods {})
+    assert rt.state.closes == 1u64
+    assert !h.has(sheet_panel())
+}

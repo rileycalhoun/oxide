@@ -7,14 +7,16 @@
 /// it. The action slot is an
 /// oxide.button, so the action it hosts (section 34's "Hire an agent") is a plain
 /// button at the theme's `radius_sm`, never a pill, at the 48dp floor like every kit
-/// target. The menu is a separate draw, `menu`, in the oxide.dialog pattern: the
-/// caller draws it as the last child of its root stack while it is open, and it
-/// presents as a panel hanging just below the bar at the right edge, over a
-/// full-viewport scrim that blocks input to the app beneath. Selecting an item
+/// target. The menu is a separate draw, `menu`, built on oxide.overlay's popover:
+/// the caller draws it in the overlay slot of oxide.overlay's `frame` while it is
+/// open — never inside the screen's layout flow, so opening it cannot move the
+/// page beneath — and it presents as a panel hanging just below the bar at the
+/// right edge, over the overlay layer's shared scrim. Selecting an item
 /// delivers that item's own message; Escape and a press on the scrim deliver the
-/// caller's close message. The component declares no animation of its own, so
-/// reduced-motion hosts lose nothing, and draw order inside the bar and the menu is
-/// focus order.
+/// caller's close message, as every overlay in the kit dismisses. The popover's
+/// enter fade is the engine's, resolved against the host's motion preference,
+/// so reduced-motion hosts lose nothing, and draw order inside the bar and the
+/// menu is focus order.
 ///
 /// State split: the component owns presentation only. The title, the action, the
 /// menu items, and whether the menu is open all live in the caller's app state.
@@ -30,7 +32,8 @@
 /// this component invents no host API. The bar's top padding is the top inset, so
 /// bar content starts exactly where the safe area starts, and the side insets add
 /// to the bar's horizontal padding; the menu's panel offset is computed from the
-/// same values, so the two draws never disagree about where the bar ends.
+/// same values and handed to the popover as its anchor offset, so the two draws
+/// never disagree about where the bar ends.
 ///
 /// Element ids, relative to the id the caller's `key` resolves to: for `bar`, the
 /// title is `"<key>_title"`, the action `"<key>_action"`, and the overflow button
@@ -59,12 +62,9 @@ pub struct Paint {
     pub pad_left: f32
     pub pad_right: f32
     pub gap: f32
-    pub scrim: ui.Color
     // Distance from the viewport top to the menu panel: just below the bar.
+    // The popover's anchor offset; the scrim itself resolves in oxide.overlay.
     pub menu_top: f32
-    pub panel_bg: ui.Color
-    pub panel_radius: f32
-    pub panel_pad: f32
     pub item_font: ui.Font
     pub item_fg: ui.Color
     pub item_h: f32
@@ -95,11 +95,7 @@ pub fn resolve(t: oxide.theme.Theme, insets: ui.Insets) -> Paint {
         pad_left: t.screen_margin + insets.left,
         pad_right: t.screen_margin + insets.right,
         gap: t.space_sm,
-        scrim: t.scrim,
         menu_top: bar_h + t.space_sm,
-        panel_bg: t.surface_raised,
-        panel_radius: t.radius_md,
-        panel_pad: t.space_sm,
         item_font: btn.font,
         item_fg: t.text,
         item_h: t.min_target,
@@ -175,12 +171,14 @@ fn item_key(key: str, i: u64) -> str {
     s
 }
 
-/// Draw the overflow menu, open: a full-viewport scrim that blocks input to the
-/// app beneath, and the item panel hanging just below the bar at the right
-/// edge. The caller draws this as the last child of its root stack, only while
-/// the menu is open. Selecting an item delivers the item's message (the caller
-/// closes the menu as it handles it); Escape, and a press anywhere on the scrim
-/// outside the items, deliver `on_close`.
+/// Draw the overflow menu, open: the item panel hanging just below the bar at
+/// the right edge, presented by oxide.overlay's popover over the overlay
+/// layer's shared scrim. The caller draws this in the overlay slot of
+/// oxide.overlay's `frame`, only while the menu is open — never inside the
+/// screen's layout flow, so opening it moves nothing beneath it. Selecting
+/// an item delivers the item's message (the caller closes the menu as it
+/// handles it); Escape, and a press anywhere on the scrim outside the items,
+/// deliver `on_close`, as every overlay in the kit dismisses.
 pub fn menu<Msg: std.Clone>(
     mut v: ui.View<Msg>,
     t: oxide.theme.Theme,
@@ -190,52 +188,30 @@ pub fn menu<Msg: std.Clone>(
     move on_close: Msg,
 ) {
     let p = resolve(t, insets)
-    let scrim_st = v.style(ui.Style {
-        bg: .Some(p.scrim),
-        overlay: true,
-        blocks_input: true,
-        pad: ui.Insets { left: p.pad_left, top: p.menu_top, right: p.pad_right, bottom: t.space_lg },
+    let panel = oxide.overlay.open_popover(mut v, t, key, p.menu_top, insets, MENU_MIN_W, t.space_xs, on_close)
+    let item_st = v.style(ui.Style {
+        hover_bg: .Some(p.item_hover_bg),
+        pressed_bg: .Some(p.item_pressed_bg),
+        radius: t.radius_sm,
+        pad: ui.Insets { left: t.space_md, top: 0.0, right: t.space_md, bottom: 0.0 },
+        clip_children: true,
     })
-    let inner_key = key.clone()
-    v.col(key, ui.Box { style: scrim_st, w: .Fill, h: .Fill, align: .End, justify: .Start }) { mut v =>
-        let panel_st = v.style(ui.Style {
-            bg: .Some(p.panel_bg),
-            radius: p.panel_radius,
-            pad: ui.Insets.all(p.panel_pad),
-            overlay: true,
-            clip_children: true,
-        })
-        let panel_key = std.text.concat(inner_key, "_panel")
-        v.col(panel_key, ui.Box { style: panel_st, w: .Hug, h: .Hug, min_w: MENU_MIN_W, gap: t.space_xs }) { mut v =>
-            v.key(ui.KeyIn.Escape, ui.Mods {}, on_close.clone())
-            let item_st = v.style(ui.Style {
-                hover_bg: .Some(p.item_hover_bg),
-                pressed_bg: .Some(p.item_pressed_bg),
-                radius: t.radius_sm,
-                pad: ui.Insets { left: t.space_md, top: 0.0, right: t.space_md, bottom: 0.0 },
-                clip_children: true,
-            })
-            let text_st = v.style(ui.Style {
-                color: .Some(p.item_fg),
-                hover_color: .Some(p.item_fg),
-                pressed_color: .Some(p.item_fg),
-                font: p.item_font,
-                clip_children: true,
-                inherit_hover: true,
-            })
-            for i in 0..items.len() {
-                let .Some(item) = items.get_cloned(i) else { continue }
-                let ik = item_key(inner_key, i)
-                v.row(ik, ui.Box { style: item_st, w: .Fill, h: .Fixed { pt: p.item_h }, align: .Center }) { mut v =>
-                    let lk = std.text.concat(ik, "_label")
-                    v.text_box(lk, item.label, .Fill, .Fixed { pt: p.item_text_h }, text_st)
-                }
-                v.on_click(item.msg)
-            }
+    let text_st = v.style(ui.Style {
+        color: .Some(p.item_fg),
+        hover_color: .Some(p.item_fg),
+        pressed_color: .Some(p.item_fg),
+        font: p.item_font,
+        clip_children: true,
+        inherit_hover: true,
+    })
+    for i in 0..items.len() {
+        let .Some(item) = items.get_cloned(i) else { continue }
+        let ik = item_key(key, i)
+        v.row(ik, ui.Box { style: item_st, w: .Fill, h: .Fixed { pt: p.item_h }, align: .Center }) { mut v =>
+            let lk = std.text.concat(ik, "_label")
+            v.text_box(lk, item.label, .Fill, .Fixed { pt: p.item_text_h }, text_st)
         }
+        v.on_click(item.msg)
     }
-    // A press on the scrim outside the panel dismisses the menu: the click
-    // attaches to the overlay container itself, and items keep their own
-    // messages because their rows are the deeper target.
-    v.on_click(on_close)
+    oxide.overlay.close_panel(mut v, move panel)
 }

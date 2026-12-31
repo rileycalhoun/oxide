@@ -15,7 +15,6 @@ const ACCOUNT_BODY: str = "Every agent you own is deleted with it: their session
 test "dialog chrome resolves from the theme tokens" {
     let t = oxide.theme.Theme.dark()
     let p = resolve(t)
-    assert p.scrim == t.scrim
     assert p.panel_bg == t.surface_raised
     assert p.radius == t.radius_md
     assert p.pad == t.space_lg && p.gap == t.space_md
@@ -97,13 +96,12 @@ fn draw_dialog(s: TestApp, mut v: ui.View<TestMsg>, t: oxide.theme.Theme) {
 impl oxide.app.App<TestMsg> for TestApp {
     fn draw(s: TestApp, mut v: ui.View<TestMsg>) {
         let t = oxide.theme.Theme.dark()
-        let root_st = v.style(ui.Style { bg: .Some(t.surface) })
-        v.stack("dlg_app", ui.Box { style: root_st, w: .Fill, h: .Fill }) { mut v =>
-            v.col("content", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start }) { mut v =>
+        oxide.overlay.frame(mut v, "dlg_app", { mut v =>
+            let root_st = v.style(ui.Style { bg: .Some(t.surface) })
+            v.col("content", ui.Box { style: root_st, w: .Fill, h: .Fill, align: .Start, justify: .Start }) { mut v =>
                 oxide.button.button(mut v, t, "bg_btn", "Background", .None, .Primary, true, TestMsg.Bg)
             }
-            draw_dialog(s, mut v, t)
-        }
+        }, { mut v => draw_dialog(s, mut v, t) })
     }
 
     fn on_event(mut s: TestApp, ev: oxide.app.Event, mut host: oxide.app.Host) {
@@ -254,6 +252,30 @@ test "a focus command issued once the dialog is mounted lands on Cancel" {
     let _ = h.step(mut rt)
     let _ = h.key(mut rt, ui.KeyIn.Enter, ui.Mods {})
     assert rt.state.cancels == 1u64
+}
+
+test "opening the dialog does not move the app beneath it" {
+    let (rt0, h0) = boot(480.0)
+    let _ = h0.step(mut rt0)
+    let closed = h0.expect_rect(bg_id())
+    let (rt, h) = boot(480.0)
+    let _ = h.step(mut rt)
+    let _ = h.dispatch(mut rt, TestMsg.OpenConfirm)
+    assert h.has(panel())
+    // The overlay rule, pinned for the dialog: the background button keeps
+    // its exact rect from the closed frame.
+    let open = h.expect_rect(bg_id())
+    assert closed.x == open.x && closed.y == open.y && closed.w == open.w && closed.h == open.h
+}
+
+test "a press on the scrim dismisses the dialog with the cancel message" {
+    let (rt, h) = boot(480.0)
+    let _ = h.dispatch(mut rt, TestMsg.OpenConfirm)
+    assert h.has(panel())
+    // Top-left corner: on the scrim, far from the centred panel.
+    press_at(mut h, mut rt, 4.0, 4.0)
+    assert rt.state.cancels == 1u64 && rt.state.confirms == 0u64
+    assert !h.has(panel())
 }
 
 test "the scrim blocks presses to the app beneath the dialog" {

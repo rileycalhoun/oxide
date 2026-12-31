@@ -195,7 +195,12 @@ fn boot() -> (oxide.app.Runtime<TerrariumApp, Msg>, oxide.test.Harness<Msg>) {
     (move rt, move harness)
 }
 
-fn root() -> ui.Id { ui.Id.root().child("terrarium_app") }
+fn root() -> ui.Id { ui.Id.root().child("terrarium_root").child("terrarium_app") }
+
+// Overlays (the hire dialog, the overflow menu) draw in the frame's overlay
+// layer, a sibling of the screen column, so their ids hang off the frame
+// root rather than the screen root.
+fn overlay_root() -> ui.Id { ui.Id.root().child("terrarium_root") }
 
 fn signin_field(key: str) -> ui.Id { root().child("signin").child(key).child(std.text.concat(key, "_input")) }
 
@@ -450,8 +455,8 @@ test "hire creates through the dialog and refreshes the list" {
     let (rt, h) = boot_signed_in()
     let _ = h.dispatch(mut rt, Msg.HireOpen)
     let _ = h.step(mut rt)
-    assert h.has(root().child("hire_dialog"))
-    let name_id = root().child("hire_dialog").child("hire_dialog_panel").child("hire_name").child("hire_name_input")
+    assert h.has(overlay_root().child("hire_dialog"))
+    let name_id = overlay_root().child("hire_dialog").child("hire_dialog_panel").child("hire_name").child("hire_name_input")
     tap(mut h, mut rt, name_id)
     let _ = h.text_input(mut rt, "Newt")
     let _ = h.dispatch(mut rt, Msg.HireSubmit)
@@ -469,7 +474,7 @@ test "hire creates through the dialog and refreshes the list" {
 test "a hire conflict shows in the dialog, which stays open" {
     let (rt, h) = boot_signed_in()
     let _ = h.dispatch(mut rt, Msg.HireOpen)
-    let name_id = root().child("hire_dialog").child("hire_dialog_panel").child("hire_name").child("hire_name_input")
+    let name_id = overlay_root().child("hire_dialog").child("hire_dialog_panel").child("hire_name").child("hire_name_input")
     let _ = h.step(mut rt)
     tap(mut h, mut rt, name_id)
     let _ = h.text_input(mut rt, "Ada")
@@ -477,7 +482,7 @@ test "a hire conflict shows in the dialog, which stays open" {
     deliver(mut rt, .HireAgent, err(409u64, "conflict", "an agent with that name already exists"))
     assert rt.state.hire_open
     assert rt.state.hire_error == .Some("an agent with that name already exists")
-    assert h.has(root().child("hire_dialog"))
+    assert h.has(overlay_root().child("hire_dialog"))
 }
 
 test "sign-out clears the token at once, fires logout with it, and an unconfirmed server sign-out shows the settled line" {
