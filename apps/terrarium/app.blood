@@ -228,8 +228,47 @@ fn first_control(scr: Screen) -> ui.Id {
     }
 }
 
-fn hire_field_id() -> ui.Id {
+pub fn hire_field_id() -> ui.Id {
     root_id().child("hire_dialog").child("hire_dialog_panel").child("hire_name").child("hire_name_input")
+}
+
+/// The sign-in form fields' element ids, for hosts that serve the
+/// fields through a platform editor (the Android entry): the host
+/// matches the focused element against these to know which field
+/// its editor is attached to. The chains mirror the draw scopes
+/// exactly (the field's column under the sign-in column under the
+/// root, the entry named `<key>_input` inside it).
+pub fn invite_field_id() -> ui.Id { signin_id().child("invite").child("invite_input") }
+
+pub fn email_field_id() -> ui.Id { signin_id().child("email").child("email_input") }
+
+pub fn password_field_id() -> ui.Id { signin_id().child("password").child("password_input") }
+
+/// Build the `ui.FieldChange` a platform editor's whole-value
+/// snapshot means for a form field whose current value is `before`:
+/// the snapshot replaces the whole value, so the change selects the
+/// whole current value and types the snapshot over it; an emptied
+/// snapshot deletes the selection instead (a Type commit of "" would
+/// leave the value standing). `.None` when the snapshot equals the
+/// current value — a selection-only snapshot is the editor's own
+/// live state and never reaches the app, the same rule the composer
+/// mirror follows for its draft.
+pub fn editor_field_change(before: str, snapshot: str, time_ns: u64) -> Option<ui.FieldChange> {
+    if snapshot == before { return .None }
+    if snapshot.is_empty() {
+        return .Some(ui.FieldChange {
+            operation: ui.FieldOperation.Backspace,
+            selection: ui.doc.Selection { anchor: 0u64, caret: before.len },
+            text: "",
+            time_ns,
+        })
+    }
+    .Some(ui.FieldChange {
+        operation: ui.FieldOperation.Type,
+        selection: ui.doc.Selection { anchor: 0u64, caret: before.len },
+        text: snapshot.clone(),
+        time_ns,
+    })
 }
 
 /// Record a focus target for the drain in `update` (see the header

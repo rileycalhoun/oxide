@@ -559,6 +559,60 @@ test "a failed read retries on the client's schedule, then lands" {
     assert rt.state.list_error is .None
 }
 
+// ---- Platform-editor field changes (the Android entry's seam) ----
+//
+// On Android the soft keyboard belongs to the native editor, whose
+// EV_EDIT payloads carry a field's complete value. The entry turns
+// each snapshot into the field's change message with
+// `editor_field_change`; these tests pin that construction and run
+// it through the real message handlers, the closest headless
+// analogue of typing on device.
+
+test "editor_field_change replaces the whole value, and an emptied snapshot deletes it" {
+    // Nothing changed: a selection-only snapshot never reaches the app.
+    assert editor_field_change("abc", "abc", 7u64) is .None
+    // Typing into an empty field selects nothing and types the snapshot.
+    let .Some(c1) = editor_field_change("", "a", 7u64) else { assert false }
+    assert c1.operation is .Type && c1.text == "a"
+    assert c1.selection.anchor == 0u64 && c1.selection.caret == 0u64
+    // A later snapshot selects the whole current value and types over it.
+    let .Some(c2) = editor_field_change("abc", "abcd", 7u64) else { assert false }
+    assert c2.operation is .Type && c2.text == "abcd"
+    assert c2.selection.anchor == 0u64 && c2.selection.caret == 3u64
+    // Clearing the field deletes the selection (a Type of "" would not).
+    let .Some(c3) = editor_field_change("abc", "", 7u64) else { assert false }
+    assert c3.operation is .Backspace && c3.text == ""
+    assert c3.selection.anchor == 0u64 && c3.selection.caret == 3u64
+}
+
+test "platform-editor snapshots fill the sign-up form and submit creates the account" {
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    let _ = h.dispatch(mut rt, Msg.ToggleCreate)
+    // Each field is filled the way the entry forwards it: successive
+    // whole-value snapshots, one change message per field.
+    let .Some(inv) = editor_field_change(rt.state.invite.value, "INV-123", 1u64) else { assert false }
+    let _ = h.dispatch(mut rt, Msg.InviteChanged(move inv))
+    let .Some(em) = editor_field_change(rt.state.email.value, "riley@example.com", 2u64) else { assert false }
+    let _ = h.dispatch(mut rt, Msg.EmailChanged(move em))
+    let .Some(pw) = editor_field_change(rt.state.password.value, "hunter2", 3u64) else { assert false }
+    let _ = h.dispatch(mut rt, Msg.PasswordChanged(move pw))
+    assert rt.state.invite.value == "INV-123"
+    assert rt.state.email.value == "riley@example.com"
+    // The password lands as the real text, never the masked display.
+    assert rt.state.password.value == "hunter2"
+    let _ = h.dispatch(mut rt, Msg.SubmitAuth)
+    assert rt.state.auth_error is .None
+    assert rt.state.client.outbox[0].call is .CreateAccount
+    // Retyping the password and then clearing it empties the field.
+    let .Some(pw2) = editor_field_change(rt.state.password.value, "hunter3", 4u64) else { assert false }
+    let _ = h.dispatch(mut rt, Msg.PasswordChanged(move pw2))
+    assert rt.state.password.value == "hunter3"
+    let .Some(pw3) = editor_field_change(rt.state.password.value, "", 5u64) else { assert false }
+    let _ = h.dispatch(mut rt, Msg.PasswordChanged(move pw3))
+    assert rt.state.password.value == ""
+}
+
 test "focus meets the new screen's first control after the change, through the deferred command" {
     let (rt, h) = boot_signed_in()
     // Sign-in success recorded the list's first control; two updates

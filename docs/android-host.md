@@ -33,8 +33,11 @@ NativeActivity host and a small JNI bridge. Kotlin is never used for terminal/ap
   on these, the terminal's NativeActivity host does not use them.
 - hosts/android/terrarium/ — the Terrarium app's Android package (package terrarium.android):
   main.blood is the BloodView-mode entry (exports blood_android_open/close/event/snapshot plus
-  blood_android_editor and JNI_OnLoad, pre-routes the native editor events to an entry-owned
-  ui.android.Editor bridged to the app's composer draft, presents on tick via
+  blood_android_editor and JNI_OnLoad, pre-routes the native editor events to one entry-owned
+  ui.android.Editor per editable value — the composer plus the sign-in and hire form fields,
+  matched to the focused field by the app's published field ids; a composer edit becomes
+  Msg.DraftChanged and a form edit becomes that field's own change message built by
+  terrarium.editor_field_change — presents on tick via
   step/overlay/show, and reports REQ_BACK while the nav stack can pop), with its own
   byte-identical copy of the vendored C host (see VENDORED.md for why it cannot be shared).
   Its thin Kotlin host is hosts/android/kotlin/com/rileycalhoun/oxide/terrarium/MainActivity.kt

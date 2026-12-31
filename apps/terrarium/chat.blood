@@ -1402,7 +1402,7 @@ pub fn TerrariumApp.stream_watchdog(mut s: TerrariumApp) {
 
 // ---- Draw ----
 
-fn composer_entry_id() -> ui.Id {
+pub fn composer_entry_id() -> ui.Id {
     root_id().child("chat").child("composer").child("composer_field").child("composer_field_input")
 }
 

@@ -13,15 +13,21 @@
 /// enabled; the View turns Back into Escape, which the app's nav binding
 /// already answers).
 ///
-/// The editor adapter: oxide.composer's multiline form declares a Scene
-/// platform field, while Blood's native editor is driven by an app-owned
-/// ui.android.Editor. The entry owns that Editor for the one platform field
-/// the app declares (the chat composer) and bridges the two state triples:
-/// the app's (draft, draft_sel, draft_rev) in ChatState and the Editor's
-/// (value, selection, revision). Editor-originated writes are forwarded to
-/// the app as Msg.DraftChanged; app-originated writes are mirrored back with
-/// Editor.set. See mirror_editor for the one refinement the app's
-/// caret-at-end normalization forces.
+/// The editor adapter: Blood's native editor is driven by an app-owned
+/// ui.android.Editor per editable value (the pkg/ui/android README's
+/// pattern), while the app declares two kinds of fields. The chat
+/// composer is a Scene platform field whose state triple is ChatState's
+/// (draft, draft_sel, draft_rev); the form fields (invite, email,
+/// password, hire name) are Scene text fields whose state is a
+/// ui.TextField each. The entry owns one Editor per value and bridges
+/// both kinds: whichever field is focused, its Editor is the one
+/// served to the host and the one native edits land in. A composer
+/// edit is forwarded as Msg.DraftChanged; a form edit is forwarded as
+/// that field's own change message carrying the whole-value snapshot
+/// change (terrarium.editor_field_change). App-originated writes are
+/// mirrored back with Editor.set; selection-only differences are
+/// never mirrored (the native editor's live selection is the truthful
+/// one mid-edit, and mirroring the app's caret would drag it).
 namespace terrarium.android
 
 const SNAPSHOT_MAGIC: [u8; 4] = [79u8, 88u8, 84u8, 82u8] // OXTR
@@ -29,7 +35,17 @@ const SNAPSHOT_MAGIC: [u8; 4] = [79u8, 88u8, 84u8, 82u8] // OXTR
 pub struct AndroidState {
     pub rt: oxide.app.Runtime<terrarium.TerrariumApp, terrarium.Msg>
     pub surface: ui.android.Surface<terrarium.Msg>
+    /// The composer's editor (Message keyboard, Send action).
     pub editor: ui.android.Editor
+    /// The form fields' editors, one per field, in the field
+    /// declarations' own flavours: Text for invite/email/hire name,
+    /// Password for the password. Actions stay the Editor default
+    /// (Done); the host hides the keyboard or tabs on Done/Next
+    /// itself, so no app behaviour hangs on them.
+    pub invite_editor: ui.android.Editor
+    pub email_editor: ui.android.Editor
+    pub password_editor: ui.android.Editor
+    pub hire_editor: ui.android.Editor
     /// Editor budget source for Surface.requests: true while the last tick's
     /// overlay found the focused field presented (its native editor is live).
     pub editor_live: bool = false
@@ -39,6 +55,79 @@ pub struct AndroidState {
 
 fn fresh_editor() -> ui.android.Editor {
     ui.android.Editor { keyboard: ui.android.Keyboard.Message, action: ui.android.ReturnKey.Send }
+}
+
+fn fresh_field_editor() -> ui.android.Editor {
+    ui.android.Editor {}
+}
+
+fn fresh_password_editor() -> ui.android.Editor {
+    ui.android.Editor { keyboard: ui.android.Keyboard.Password }
+}
+
+/// Which editable value an element id belongs to, matched against the
+/// app's own published field ids. Anything else is not an editor field.
+@derive(Copy, Eq)
+enum WhichField { Composer, Invite, Email, Password, HireName }
+
+fn field_for(id: ui.Id) -> Option<WhichField> {
+    if id.is_none() { return .None }
+    if id == terrarium.composer_entry_id() { return .Some(.Composer) }
+    if id == terrarium.invite_field_id() { return .Some(.Invite) }
+    if id == terrarium.email_field_id() { return .Some(.Email) }
+    if id == terrarium.password_field_id() { return .Some(.Password) }
+    if id == terrarium.hire_field_id() { return .Some(.HireName) }
+    .None
+}
+
+/// Run one native-editor event into the Editor serving `field` and
+/// forward an accepted edit to the app. `before` is the form field's
+/// app-side value at the moment the event arrived (unused for the
+/// composer, whose message carries the whole value itself).
+fn forward_edit(
+    mut e: ui.android.Editor,
+    field: WhichField,
+    before: str,
+    mut win: ui.Scene<terrarium.Msg>,
+    mut rt: oxide.app.Runtime<terrarium.TerrariumApp, terrarium.Msg>,
+    ev: ui.engine.HostEvent,
+    text: [u8],
+) {
+    if !ui.android.Editor.receive(mut e, win.focused(), ev, text) { return }
+    if ev.kind != ui.android.EV_EDIT { return }
+    match field {
+        .Composer => oxide.app.dispatch(mut win, mut rt, terrarium.Msg.DraftChanged(e.value.clone())),
+        .Invite => {
+            if terrarium.editor_field_change(before, e.value, ev.t_ns) is .Some(change) {
+                oxide.app.dispatch(mut win, mut rt, terrarium.Msg.InviteChanged(move change))
+            }
+        }
+        .Email => {
+            if terrarium.editor_field_change(before, e.value, ev.t_ns) is .Some(change) {
+                oxide.app.dispatch(mut win, mut rt, terrarium.Msg.EmailChanged(move change))
+            }
+        }
+        .Password => {
+            if terrarium.editor_field_change(before, e.value, ev.t_ns) is .Some(change) {
+                oxide.app.dispatch(mut win, mut rt, terrarium.Msg.PasswordChanged(move change))
+            }
+        }
+        .HireName => {
+            if terrarium.editor_field_change(before, e.value, ev.t_ns) is .Some(change) {
+                oxide.app.dispatch(mut win, mut rt, terrarium.Msg.HireNameChanged(move change))
+            }
+        }
+    }
+}
+
+/// Mirror an app-originated write into a form field's editor: only a
+/// value difference is an app write (a clear after auth, a reset);
+/// selection-only differences are left alone, the same rule the
+/// composer mirror follows.
+fn sync_editor(mut e: ui.android.Editor, f: ui.TextField) {
+    if e.value != f.value {
+        ui.android.Editor.set(mut e, f.value.clone(), f.selection.anchor, f.selection.caret)
+    }
 }
 
 /// The snapshot carries no app payload in M1: the session token is in-memory
@@ -65,6 +154,10 @@ pub fn android_open(snapshot: [u8]) -> u64 {
         rt: move rt,
         surface: ui.android.Surface.new<terrarium.Msg>(512u64, ui.tokens.Theme.Dark),
         editor: fresh_editor(),
+        invite_editor: fresh_field_editor(),
+        email_editor: fresh_field_editor(),
+        password_editor: fresh_password_editor(),
+        hire_editor: fresh_field_editor(),
     }
     let boxed = std.hot.try_box_new<AndroidState>(move state)
     match move boxed {
@@ -149,22 +242,34 @@ pub fn android_event(
     let win = state.surface.inner.window
     let rt = state.rt
     let editor = state.editor
+    let invite_editor = state.invite_editor
+    let email_editor = state.email_editor
+    let password_editor = state.password_editor
+    let hire_editor = state.hire_editor
     let chat_agent = state.chat_agent
     if kind == ui.android.EV_EDIT || kind == ui.android.EV_EDITOR_HEIGHT {
         // The native editor's writes land before normal routing
-        // (pkg/ui/android README); an accepted edit becomes the app's
-        // whole-value DraftChanged, the seam the app already exposes.
+        // (pkg/ui/android README), in the Editor serving the focused
+        // field; forward_edit hands an accepted edit to the app as
+        // that field's own message.
         let fid = win.focused()
-        if ui.android.Editor.receive(mut editor, fid, ev, text) && kind == ui.android.EV_EDIT {
-            oxide.app.dispatch(mut win, mut rt, terrarium.Msg.DraftChanged(editor.value.clone()))
+        match field_for(fid) {
+            .Some(.Composer) => forward_edit(mut editor, .Composer, "", mut win, mut rt, ev, text),
+            .Some(.Invite) => forward_edit(mut invite_editor, .Invite, rt.state.invite.value.clone(), mut win, mut rt, ev, text),
+            .Some(.Email) => forward_edit(mut email_editor, .Email, rt.state.email.value.clone(), mut win, mut rt, ev, text),
+            .Some(.Password) => forward_edit(mut password_editor, .Password, rt.state.password.value.clone(), mut win, mut rt, ev, text),
+            .Some(.HireName) => forward_edit(mut hire_editor, .HireName, rt.state.hire_name.value.clone(), mut win, mut rt, ev, text),
+            .None => {}
         }
     } else if kind == ui.android.EV_SUBMIT {
-        // ev.a: 0 Done, 1 Next, 2 Send, 3 Ctrl+Enter. The composer's
-        // editor action is Send; the model's current value is the
-        // message (edits already arrived as EV_EDIT), so Send is the
-        // app's own send message, same as its Enter binding.
+        // ev.a: 0 Done, 1 Next, 2 Send, 3 Ctrl+Enter. Only the
+        // composer's Send is an app action (the model's current value
+        // is the message; edits already arrived as EV_EDIT), the same
+        // as its Enter binding. Form fields advertise Done, which the
+        // host answers itself by hiding the keyboard, so their
+        // submits are not the app's business.
         let fid = win.focused()
-        if a == 2i32 && submit_ok(editor.revision, fid, text) {
+        if a == 2i32 && fid == terrarium.composer_entry_id() && submit_ok(editor.revision, fid, text) {
             oxide.app.dispatch(mut win, mut rt, terrarium.Msg.SendMessage)
         }
     } else if kind == ui.engine.EV_PREEDIT || kind == ui.engine.EV_COMMIT {
@@ -238,11 +343,24 @@ pub fn android_event(
                 }
             }
         }
+        // The form fields' editors mirror their app state the same
+        // way: app-originated writes (the password and invite clears
+        // when an auth call returns, the hire reset) land in the
+        // editor; editor-originated writes already agree, so the
+        // sync is a no-op for them.
+        sync_editor(mut invite_editor, rt.state.invite)
+        sync_editor(mut email_editor, rt.state.email)
+        sync_editor(mut password_editor, rt.state.password)
+        sync_editor(mut hire_editor, rt.state.hire_name)
     }
     oxide.app.pump(mut win, mut rt)
     state.surface.inner.window = move win
     state.rt = move rt
     state.editor = move editor
+    state.invite_editor = move invite_editor
+    state.email_editor = move email_editor
+    state.password_editor = move password_editor
+    state.hire_editor = move hire_editor
     state.chat_agent = move chat_agent
     if is_tick {
         // Present only on tick, with the editor overlay between step
@@ -270,13 +388,34 @@ pub fn android_snapshot(handle: u64, mut out: [u8]) -> u64 {
 
 /// The host queries the focused editor's serialized state through this
 /// export (size first, then a buffer of that size); Editor.write
-/// returns 0 when no platform field is focused and presented.
+/// returns 0 when no platform field is focused and presented. The
+/// Editor that answers is the one serving the focused field; a form
+/// field's editor is synced from app state first, so a poll that
+/// lands before the next tick never serves a stale value.
 @export("blood_android_editor")
 pub fn android_editor(handle: u64, mut out: [u8]) -> u64 {
     let .Some(state) = std.hot.try_box_take<AndroidState>(handle) else { return 0u64 }
     defer { std.hot.box_put<AndroidState>(handle, move state) }
     let fid = state.surface.inner.window.focused()
-    ui.android.Editor.write(state.editor, state.surface, fid, mut out)
+    match field_for(fid) {
+        .Some(.Invite) => {
+            sync_editor(mut state.invite_editor, state.rt.state.invite)
+            ui.android.Editor.write(state.invite_editor, state.surface, fid, mut out)
+        }
+        .Some(.Email) => {
+            sync_editor(mut state.email_editor, state.rt.state.email)
+            ui.android.Editor.write(state.email_editor, state.surface, fid, mut out)
+        }
+        .Some(.Password) => {
+            sync_editor(mut state.password_editor, state.rt.state.password)
+            ui.android.Editor.write(state.password_editor, state.surface, fid, mut out)
+        }
+        .Some(.HireName) => {
+            sync_editor(mut state.hire_editor, state.rt.state.hire_name)
+            ui.android.Editor.write(state.hire_editor, state.surface, fid, mut out)
+        }
+        _ => ui.android.Editor.write(state.editor, state.surface, fid, mut out),
+    }
 }
 
 extern service ViewBridge {
