@@ -1,5 +1,5 @@
-/// Oxide kit App bar component (Phase 3 kit): title, one primary action slot, and one
-/// overflow menu, built on oxide.theme tokens and oxide.button.
+/// Oxide kit App bar component (Phase 3 kit): title, one action slot, and one
+/// circular account button, built on oxide.theme tokens and oxide.button.
 Package {
     name: "oxide.appbar"
     version: "0.1.0"
@@ -8,9 +8,8 @@ Package {
     deps: [
         Dep { name: "oxide.theme" }
         Dep { name: "oxide.button" }
-        Dep { name: "oxide.overlay" }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.tokens", source: .Blood }
     ]
-    test_deps: [Dep { name: "oxide.app" }, Dep { name: "oxide.test" }]
+    test_deps: [Dep { name: "oxide.app" }, Dep { name: "oxide.test" }, Dep { name: "oxide.overlay" }]
 }

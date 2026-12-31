@@ -41,10 +41,15 @@ pub struct AndroidState {
     /// The composer's editor (Message keyboard, Send action).
     pub editor: ui.android.Editor
     /// The form fields' editors, one per field, in the field
-    /// declarations' own flavours: Text for invite/email/hire name,
-    /// Password for the password. Actions stay the Editor default
-    /// (Done); the host hides the keyboard or tabs on Done/Next
-    /// itself, so no app behaviour hangs on them.
+    /// declarations' own flavours: Text for invite and hire name,
+    /// Password for the password, and the email editor advertises
+    /// the Next action, which the host answers by tabbing to the
+    /// next field (the password). The password and hire editors
+    /// advertise Done, which the host answers by hiding the
+    /// keyboard; neither submits anything to the app. The password
+    /// editor's flavour follows the app's visibility state (see
+    /// `sync_password_flavour`), and the hire editor carries the
+    /// sheet's example placeholder, "Atlas".
     pub invite_editor: ui.android.Editor
     pub email_editor: ui.android.Editor
     pub password_editor: ui.android.Editor
@@ -64,8 +69,33 @@ fn fresh_field_editor() -> ui.android.Editor {
     ui.android.Editor {}
 }
 
+fn fresh_email_editor() -> ui.android.Editor {
+    // No Email keyboard variant exists in ui.android.Keyboard (the
+    // set is Text, Message, Password, Link, Number, Plain), so the
+    // email field keeps the Text keyboard and gains only the Next
+    // action: the host tabs to the next focusable field, which the
+    // draw order makes the password.
+    ui.android.Editor { action: ui.android.ReturnKey.Next }
+}
+
 fn fresh_password_editor() -> ui.android.Editor {
     ui.android.Editor { keyboard: ui.android.Keyboard.Password }
+}
+
+fn fresh_hire_editor() -> ui.android.Editor {
+    ui.android.Editor { placeholder: "Atlas" }
+}
+
+/// Keep the password editor's keyboard flavour in step with the
+/// app's visibility state: the password keyboard while the password
+/// is hidden, a plain-text keyboard while it is shown, so the
+/// native editor shows the real text exactly while the scene does.
+/// Only the flavour is written — never the value, the selection, or
+/// the served field — so a flip cannot steal or move focus or
+/// disturb an edit in flight; the host re-reads the editor on its
+/// next poll and restarts its input connection with the new type.
+fn sync_password_flavour(mut e: ui.android.Editor, shown: bool) {
+    e.keyboard = if shown { ui.android.Keyboard.Text } else { ui.android.Keyboard.Password }
 }
 
 /// Which editable value an element id belongs to, matched against the
@@ -158,9 +188,9 @@ pub fn android_open(snapshot: [u8]) -> u64 {
         surface: ui.android.Surface.new<terrarium.Msg>(512u64, ui.tokens.Theme.Dark),
         editor: fresh_editor(),
         invite_editor: fresh_field_editor(),
-        email_editor: fresh_field_editor(),
+        email_editor: fresh_email_editor(),
         password_editor: fresh_password_editor(),
-        hire_editor: fresh_field_editor(),
+        hire_editor: fresh_hire_editor(),
     }
     let boxed = std.hot.try_box_new<AndroidState>(move state)
     match move boxed {
@@ -268,9 +298,12 @@ pub fn android_event(
         // ev.a: 0 Done, 1 Next, 2 Send, 3 Ctrl+Enter. Only the
         // composer's Send is an app action (the model's current value
         // is the message; edits already arrived as EV_EDIT), the same
-        // as its Enter binding. Form fields advertise Done, which the
-        // host answers itself by hiding the keyboard, so their
-        // submits are not the app's business.
+        // as its Enter binding. The form fields' actions are the
+        // host's own business: the email editor's Next makes the
+        // host tab to the password field, and the password and hire
+        // editors' Done makes the host hide the keyboard — neither
+        // submits anything, and the hire form's state is untouched
+        // by dismissal, so their submits never reach the app.
         let fid = win.focused()
         if a == 2i32 && fid == terrarium.composer_entry_id() && submit_ok(editor.revision, fid, text) {
             oxide.app.dispatch(mut win, mut rt, terrarium.Msg.SendMessage)
@@ -354,9 +387,12 @@ pub fn android_event(
         // way: app-originated writes (the password and invite clears
         // when an auth call returns, the hire reset) land in the
         // editor; editor-originated writes already agree, so the
-        // sync is a no-op for them.
+        // sync is a no-op for them. The password editor's flavour
+        // follows the visibility state first, so a toggle and the
+        // value it reveals reach the editor together.
         sync_editor(mut invite_editor, rt.state.invite)
         sync_editor(mut email_editor, rt.state.email)
+        sync_password_flavour(mut password_editor, rt.state.password_shown)
         sync_editor(mut password_editor, rt.state.password)
         sync_editor(mut hire_editor, rt.state.hire_name)
     }
@@ -424,6 +460,7 @@ pub fn android_editor(handle: u64, mut out: [u8]) -> u64 {
             ui.android.Editor.write(state.email_editor, state.surface, fid, mut out)
         }
         .Some(.Password) => {
+            sync_password_flavour(mut state.password_editor, state.rt.state.password_shown)
             sync_editor(mut state.password_editor, state.rt.state.password)
             ui.android.Editor.write(state.password_editor, state.surface, fid, mut out)
         }

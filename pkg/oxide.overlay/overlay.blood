@@ -36,7 +36,7 @@
 /// (the rise) snaps and the fade remains, which is the spec's rule. The
 /// scrim container itself does not fade: hit testing follows the animating
 /// opacity, so a fading scrim swallows presses anywhere on the overlay
-/// until the fade completes — the appbar menu's press tests caught exactly
+/// until the fade completes — the popover press tests caught exactly
 /// that — and the scrim is at full strength from the first frame while the
 /// panel carries the motion. The engine's curves are springs resolved by
 /// the engine, not duration tweens: no public style API takes a millisecond
@@ -119,7 +119,7 @@ pub fn frame<Msg>(
 /// with `v.end`. Escape and a press on the scrim outside the panel both
 /// deliver the caller's close message; the panel's own controls keep their
 /// own messages, because their elements are the deeper hit target (the
-/// appbar menu's tests pin that split). Every kit overlay — the popover and
+/// popover tests pin that split). Every kit overlay — the popover and
 /// sheet below, and oxide.dialog — is built on this one container, so the
 /// scrim treatment and the dismissal pattern exist exactly once.
 ///
