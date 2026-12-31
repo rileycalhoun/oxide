@@ -115,15 +115,15 @@ toggle_cursor_blink, cycle_scrollback, quit).
 
 ## Upstream Blood gaps recorded for this slice
 
-Pinned Blood release packages (v0.0.23, package.lock commit f3fc22cb0beab5bef698feaf274a7d472deb61af):
+Pinned Blood release packages (v0.0.28, per package.lock):
 
-1. **OSC 52 clipboard read queries are not answered.** Blood v0.0.23 decodes standard OSC 52
+1. **OSC 52 clipboard read queries are not answered.** The pinned Blood release decodes standard OSC 52
    system-clipboard writes into `PaneAction.CopyText` (covered by the terminal tests), while
    clipboard read/paste queries surface as `PaneAction.OscExt` and the app does not answer them
    yet. The app also supports iTerm2 OSC 1337 Copy and Kitty 5522 extended clipboard events when
    forwarded.
    The vendored Android host files remain the Blood v0.0.22 copies recorded in
-   `hosts/android/VENDORED.md`; re-vendor from v0.0.23 before the next Android build verification.
+   `hosts/android/VENDORED.md`; re-vendor from the pinned release (v0.0.28) before the next Android build verification.
 2. **Terminal pane serialization/persistence.** PaneState does not expose a scrollback/screen
    serializer; Android snapshot persistence saves terminal config only (theme/font/scrollback/
    toggles), not live pane contents.

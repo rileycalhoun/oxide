@@ -118,5 +118,5 @@ Blood C23 NativeActivity host (vendored) -> Vulkan/ANativeWindow
 The APK bundles classes.dex (Kotlin host + kotlin-stdlib) and lib/arm64-v8a/liboxide_terminal.so
 (Blood cdylib + vendored host + pty.c). See [Building](building.html) for exact env variables and
 the Blood CLI command. The vendored C host and headers are still the Blood v0.0.22 copies
-documented in hosts/android/VENDORED.md; the workspace now pins Blood v0.0.23 packages, so
+documented in hosts/android/VENDORED.md; the workspace now pins Blood v0.0.28 packages, so
 re-vendor and re-verify the Android host before the next Android build.
