@@ -85,6 +85,17 @@ jobs:
             fi
           done
 
+      - name: Diagnose terminal tests (temporary)
+        if: always()
+        env:
+          BLOOD_CC: ${{ github.workspace }}/tools/ci/blood-cc-clang
+        run: |
+          blood test apps/terminal > /tmp/term-out.txt 2>&1 || true
+          grep -v "ignoring cache" /tmp/term-out.txt | head -60 | while IFS= read -r line; do
+            clean=$(printf '%s' "$line" | tr -d '%' | cut -c1-200)
+            echo "::error::TERMOUT: $clean"
+          done
+
       - name: blood test (packages)
         env:
           BLOOD_CC: ${{ github.workspace }}/tools/ci/blood-cc-clang
