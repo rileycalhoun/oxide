@@ -1319,12 +1319,19 @@ fn open_stream(mut s: TerrariumApp, run_id: str) needs { StreamIo } {
 /// with the run the app wants followed, feed arrived events to
 /// `apply_stream_event`, and watch the silence rule. IO lives
 /// here and in the transport layer only; `update` never does IO.
-pub fn TerrariumApp.pump_stream(mut s: TerrariumApp) needs { StreamIo, std.sys.Clock } {
+///
+/// Returns true when the pass changed state the screen shows (a
+/// stream opened or closed, events were applied, the watchdog
+/// fired): the same out-of-`update` invalidation contract as
+/// `pump_client`'s return.
+pub fn TerrariumApp.pump_stream(mut s: TerrariumApp) -> bool needs { StreamIo, std.sys.Clock } {
     s.now_s = std.time.wall_ns() / 1_000_000_000i64
+    let changed = false
     if s.stream_kill {
         s.stream_kill = false
         StreamIo.close()
         s.stream.open = false
+        changed = true
     }
     let want = desired_run(s)
     let current = StreamIo.current()
@@ -1332,20 +1339,22 @@ pub fn TerrariumApp.pump_stream(mut s: TerrariumApp) needs { StreamIo, std.sys.C
         if current is .Some(_) {
             StreamIo.close()
             s.stream.open = false
+            changed = true
         }
-        return
+        return changed
     }
     if current is .Some(tag) && tag != run_id {
         StreamIo.close()
         s.stream.open = false
+        changed = true
     }
     let open_for_want = current is .Some(tag) && tag == run_id
     if !open_for_want {
-        if s.now_ns < s.stream_next_at_ns { return }
+        if s.now_ns < s.stream_next_at_ns { return changed }
         open_stream(mut s, run_id)
-        return
+        return true
     }
-    if !s.stream.open { return }
+    if !s.stream.open { return changed }
     let poll = StreamIo.poll()
     if poll.heard {
         s.stream.last_heard_s = s.now_s
@@ -1355,12 +1364,14 @@ pub fn TerrariumApp.pump_stream(mut s: TerrariumApp) needs { StreamIo, std.sys.C
             s.stream.backoff_step = 0u64
         }
     }
+    if !poll.events.is_empty() { changed = true }
     for ev in poll.events {
         apply_stream_event(mut s, run_id, ev)
     }
     match poll.link {
         .Ended | .Down => {
             s.stream.open = false
+            changed = true
             // A clean end with the run still live is either the
             // snapshot-style harness finishing a batch or a
             // dropped connection: reconnect shortly and quietly —
@@ -1373,6 +1384,7 @@ pub fn TerrariumApp.pump_stream(mut s: TerrariumApp) needs { StreamIo, std.sys.C
         }
         .Failed => {
             s.stream.open = false
+            changed = true
             if run_live(s, run_id) {
                 stream_failed(mut s, run_id)
             }
@@ -1381,7 +1393,10 @@ pub fn TerrariumApp.pump_stream(mut s: TerrariumApp) needs { StreamIo, std.sys.C
     }
     // Silence: an open stream with no event and no heartbeat for
     // 45 seconds is a dead connection.
+    let open_before_watchdog = s.stream.open
     stream_watchdog(mut s)
+    if s.stream.open != open_before_watchdog || s.stream_kill { changed = true }
+    changed
 }
 
 /// The silence rule as a plain state method (the pump calls it

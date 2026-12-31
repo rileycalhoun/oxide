@@ -11,7 +11,10 @@
 /// step/overlay/show so the focused field's native editor can draw its text,
 /// and REQ_BACK is reported while the nav stack can pop (predictive Back stays
 /// enabled; the View turns Back into Escape, which the app's nav binding
-/// already answers).
+/// already answers). The tick's network pumps report whether they
+/// applied anything, and the entry invalidates the scene when they
+/// did: pump-landed state changes arrive outside `update`, so no
+/// dispatch marks the scene dirty for them.
 ///
 /// The editor adapter: Blood's native editor is driven by an app-owned
 /// ui.android.Editor per editable value (the pkg/ui/android README's
@@ -283,6 +286,10 @@ pub fn android_event(
     }
     let is_resize = kind == ui.engine.EV_RESIZE
     let is_tick = kind == ui.engine.EV_TICK
+    // Set by the tick's pumps when they applied a response or a
+    // stream event: state that landed outside `update`, which the
+    // scene invalidation below answers for.
+    let pumped = false
     if is_resize {
         let w: f32 = a.to_f32() / 16.0
         let h: f32 = b.to_f32() / 16.0
@@ -311,8 +318,8 @@ pub fn android_event(
                 terrarium.StreamIoLive,
                 ui.WindowHost,
             } {
-                rt.state.pump_client()
-                rt.state.pump_stream()
+                pumped = rt.state.pump_client()
+                pumped = rt.state.pump_stream() || pumped
             }
         }
         // Mirror the app's composer draft into the entry's Editor. A
@@ -354,6 +361,16 @@ pub fn android_event(
         sync_editor(mut hire_editor, rt.state.hire_name)
     }
     oxide.app.pump(mut win, mut rt)
+    // The pumps land state outside `update` (a login response
+    // replaces the root screen; a list response fills it), and
+    // nothing else in this path marks the scene dirty for them:
+    // oxide.app.pump invalidates only for queued host events, and
+    // this entry queues none. Without this, the tick's step finds
+    // nothing to draw and the applied state never presents — the
+    // 2026-12-31 post-login black screen. The ui.android README's
+    // rule for out-of-band work: invalidate the scene if its
+    // appearance changed, and keep drawing only on EV_TICK.
+    if pumped { win.invalidate() }
     state.surface.inner.window = move win
     state.rt = move rt
     state.editor = move editor
