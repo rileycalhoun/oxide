@@ -1,0 +1,102 @@
+name: CI
+
+# Full verification on every pull request: blood check, blood lint, and the
+# test suites, under the same BLOOD_CC wrapper configuration used locally
+# (tools/ci/blood-cc-clang strips -fno-gnu-inline-asm, which otherwise breaks
+# Blood's pkg/ui Linux shell code under clang).
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install clang
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang
+          clang --version
+
+      - name: Install the pinned Blood toolchain
+        run: |
+          set -eu
+          ver=$(grep -o 'toolchain: "[^"]*"' workspace.blood | head -1 | cut -d'"' -f2)
+          echo "Pinned Blood: $ver"
+          base="https://github.com/anomalyco/blood/releases/download/v$ver"
+          asset="blood-$ver-linux-x86_64.tar.gz"
+          curl -fsSL "$base/$asset" -o "/tmp/$asset"
+          curl -fsSL "$base/SHA256SUMS.txt" -o /tmp/SHA256SUMS.txt
+          cd /tmp
+          grep "  $asset\$" SHA256SUMS.txt > blood.sha256
+          sha256sum -c blood.sha256
+          mkdir -p "$HOME/.local/blood"
+          tar -xzf "/tmp/$asset" -C "$HOME/.local/blood"
+          echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+
+      - name: Fetch packages
+        run: |
+          # Blood 0.0.23 requires provenance receipts for the packages in
+          # package.lock before check/lint/test will run; a fresh toolchain
+          # install does not have them yet.
+          blood pkg fetch
+
+      - name: blood check
+        env:
+          BLOOD_CC: ${{ github.workspace }}/tools/ci/blood-cc-clang
+        run: |
+          chmod +x tools/ci/blood-cc-clang
+          blood --version
+          blood check
+
+      - name: blood lint
+        env:
+          BLOOD_CC: ${{ github.workspace }}/tools/ci/blood-cc-clang
+        run: |
+          set -eu
+          # Lint gate covers the framework and kit packages, which are clean.
+          # pkg/oxide.test, apps/terminal, and tools/oxide each carry one
+          # pre-existing lint warning in code this build does not own; they
+          # join the gate when those warnings are fixed.
+          for d in pkg/oxide pkg/oxide.app pkg/oxide.*/; do
+            case "$d" in
+              pkg/oxide.test/) continue ;;
+            esac
+            if [ -f "${d}package.blood" ]; then
+              echo "== blood lint $d"
+              blood lint "$d"
+            fi
+          done
+
+      - name: blood test (apps)
+        env:
+          BLOOD_CC: ${{ github.workspace }}/tools/ci/blood-cc-clang
+        run: |
+          set -eu
+          for d in apps/*/; do
+            if [ -f "${d}package.blood" ] && ls ${d}*_tests.blood >/dev/null 2>&1; then
+              echo "== blood test $d"
+              blood test "$d"
+            fi
+          done
+
+      - name: blood test (packages)
+        env:
+          BLOOD_CC: ${{ github.workspace }}/tools/ci/blood-cc-clang
+        run: |
+          set -eu
+          # Only packages with test files run: blood test exits nonzero for
+          # a package with no tests ("refused: no matching tests"), and
+          # pkg/oxide is a facade whose tests live in the packages it
+          # re-exports.
+          for d in pkg/*/; do
+            if [ -f "${d}package.blood" ] && ls ${d}*_tests.blood >/dev/null 2>&1; then
+              echo "== blood test $d"
+              blood test "$d"
+            fi
+          done

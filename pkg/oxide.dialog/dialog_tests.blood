@@ -211,28 +211,40 @@ test "Escape delivers the cancel message" {
     assert !h.has(panel())
 }
 
-test "Tab reaches Cancel first, then the action, and Enter activates it" {
+test "Enter on open cancels: Cancel holds focus when the dialog opens" {
     let (rt, h) = boot(480.0)
     let _ = h.dispatch(mut rt, TestMsg.OpenConfirm)
     let _ = h.step(mut rt)
-    // Focus order inside the panel is draw order and the background button is
-    // not reachable while the dialog is open: the first Tab lands on Cancel
-    // (Enter there cancels, proven in the next test), the second on the
-    // action.
-    let _ = h.key(mut rt, ui.KeyIn.Tab, ui.Mods {})
+    // Blood 0.0.23 gives the first focusable element in the panel focus when
+    // the dialog mounts, so Cancel holds focus on open and Enter activates
+    // it without any Tab. (Under 0.0.22 nothing held focus on open and the
+    // first Tab landed on Cancel; these tests follow the pinned toolchain.)
+    let _ = h.key(mut rt, ui.KeyIn.Enter, ui.Mods {})
+    assert rt.state.cancels == 1u64
+    assert rt.state.bg_taps == 0u64
+}
+
+test "Tab moves from Cancel to the action, and Enter activates it" {
+    let (rt, h) = boot(480.0)
+    let _ = h.dispatch(mut rt, TestMsg.OpenConfirm)
+    let _ = h.step(mut rt)
     let _ = h.key(mut rt, ui.KeyIn.Tab, ui.Mods {})
     let _ = h.key(mut rt, ui.KeyIn.Enter, ui.Mods {})
     assert rt.state.confirms == 1u64
     assert rt.state.bg_taps == 0u64
 }
 
-test "the first Tab lands on Cancel and Enter cancels" {
+test "Tab wraps within the panel and never reaches the background" {
     let (rt, h) = boot(480.0)
     let _ = h.dispatch(mut rt, TestMsg.OpenConfirm)
     let _ = h.step(mut rt)
+    // Cancel -> action -> Cancel: two Tabs come back to Cancel, and the
+    // background button is never part of the order while the dialog is open.
+    let _ = h.key(mut rt, ui.KeyIn.Tab, ui.Mods {})
     let _ = h.key(mut rt, ui.KeyIn.Tab, ui.Mods {})
     let _ = h.key(mut rt, ui.KeyIn.Enter, ui.Mods {})
     assert rt.state.cancels == 1u64
+    assert rt.state.bg_taps == 0u64
 }
 
 test "a focus command issued once the dialog is mounted lands on Cancel" {
