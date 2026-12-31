@@ -1,0 +1,216 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Tests for oxide.streamtext: pure tests first — the token mapping (pinned
+/// against oxide.msglist's agent-message paint, so the two packages cannot
+/// drift) and the declared-height arithmetic (whole-line growth, the
+/// "Working" line's exact contribution, equality with the message list's
+/// own text-row height once the run ends) — then an oxide.test harness
+/// test over a tiny chat app whose last history row is the streaming
+/// reply, drawn with `row` inside a real oxide.msglist: deltas grow the
+/// one message element in place, the "Working" line is there while live
+/// and gone after the end, and the realized height grows by whole
+/// natural lines as the text grows.
+namespace oxide.streamtext
+
+// ---- Pure tests (no rendering) ----
+
+test "paint matches the message list's agent paint, in both appearances" {
+    for t in [oxide.theme.Theme.dark(), oxide.theme.Theme.light()] {
+        let p = resolve(t)
+        let agent = oxide.msglist.row_paint(t, .Agent)
+        // The reply text: body step, text colour — the agent message's
+        // paint, resolved from the same tokens.
+        assert p.fg == agent.fg && p.text_h == agent.text_h
+        assert p.font.size_pt == agent.font.size_pt && p.font.face == agent.font.face
+        assert p.gap == oxide.msglist.resolve(t).gap
+        // The "Working" line: one step down, muted.
+        assert p.working_fg == t.muted_text
+        assert p.working_font.size_pt == t.secondary.size_pt
+        assert p.working_h == t.secondary.size_pt * t.secondary.line_height
+    }
+}
+
+/// f32-close: the height arithmetic is exact in intent, but differences
+/// of products land a few ulps apart, so growth assertions compare with
+/// a small tolerance. (Identical formulas — the `text_row_h` equality
+/// below — are still asserted exactly.)
+fn near(a: f32, b: f32) -> bool { a - b < 0.001 && b - a < 0.001 }
+
+test "row height grows by whole lines and the Working line costs exactly its line" {
+    for t in [oxide.theme.Theme.dark(), oxide.theme.Theme.light()] {
+        let p = resolve(t)
+        for live in [true, false] {
+            let h0 = row_h(t, 0u64, live)
+            // Each added line raises the height by exactly one body line.
+            assert near(row_h(t, 1u64, live) - h0, p.text_h)
+            assert near(row_h(t, 4u64, live) - row_h(t, 3u64, live), p.text_h)
+        }
+        // Live costs exactly the "Working" line, at any line count.
+        assert near(row_h(t, 2u64, true) - row_h(t, 2u64, false), p.working_h)
+        // Finished, the row's height is the message list's own agent-row
+        // height for the same line count.
+        assert row_h(t, 3u64, false) == oxide.msglist.text_row_h(t, .Agent, 3u64)
+    }
+}
+
+// ---- Harness test (oxide.test) ----
+
+@derive(Copy, Eq, Show)
+enum TestMsg {
+    Scrolled { dy: f32 }
+    Jump
+    Grow
+    End
+}
+
+fn on_scroll_msg(dy: f32) -> TestMsg { TestMsg.Scrolled { dy } }
+
+/// The tiny chat: two finished history rows, then the streaming reply as
+/// the last row. The app owns the accumulated text and the live flag (the
+/// component's state split) and keeps the row's declared height current
+/// with `row_h` through the list state's `grow_last`, as the real chat
+/// screen will as deltas land.
+struct StreamApp {
+    msgs: oxide.msglist.State
+    text: str = "First line of the reply"
+    live: bool = true
+    lines: u64 = 1u64
+}
+
+fn draw_stream_row<Msg>(mut v: ui.View<Msg>, t: oxide.theme.Theme, text: str, live: bool, i: u64) {
+    match i {
+        0u64 => oxide.msglist.text_row(mut v, t, .User, i, "Please check the build")
+        1u64 => oxide.msglist.text_row(mut v, t, .Agent, i, "On it.")
+        _ => row(mut v, t, i, text, live)
+    }
+}
+
+impl oxide.app.App<TestMsg> for StreamApp {
+    fn draw(s: StreamApp, mut v: ui.View<TestMsg>) {
+        let t = oxide.theme.Theme.dark()
+        let text = s.text
+        let live = s.live
+        let root_st = v.style(ui.Style { bg: .Some(t.surface) })
+        v.col("chat_app", ui.Box { style: root_st, w: .Fill, h: .Fill }) { mut v =>
+            oxide.msglist.draw(mut v, t, "history", s.msgs, on_scroll_msg, TestMsg.Jump) { mut v, first, end =>
+                for i in first..end {
+                    draw_stream_row(mut v, t, text, live, i)
+                }
+            }
+        }
+    }
+
+    fn on_event(mut s: StreamApp, ev: oxide.app.Event, mut host: oxide.app.Host) {
+        let _ = s
+        let _ = ev
+        let _ = host
+    }
+
+    fn update(mut s: StreamApp, msg: TestMsg, mut cmds: oxide.app.Cmds<TestMsg>) {
+        let _ = cmds
+        let t = oxide.theme.Theme.dark()
+        match msg {
+            .Scrolled { dy } => { let _ = s.msgs.scroll_by(dy) }
+            .Jump => s.msgs.jump_to_latest(),
+            .Grow => {
+                s.text.push("\nAnother line of the reply")
+                s.lines += 1u64
+                s.msgs.grow_last(row_h(t, s.lines, s.live))
+            }
+            .End => {
+                s.live = false
+                s.msgs.grow_last(row_h(t, s.lines, false))
+            }
+        }
+    }
+}
+
+fn boot() -> (oxide.app.Runtime<StreamApp, TestMsg>, oxide.test.Harness<TestMsg>) {
+    let t = oxide.theme.Theme.dark()
+    let app = StreamApp { msgs: oxide.msglist.State.new(480.0) }
+    app.msgs.append([
+        oxide.msglist.text_row_h(t, .User, 1u64),
+        oxide.msglist.text_row_h(t, .Agent, 1u64),
+        row_h(t, 1u64, true),
+    ])
+    let rt: oxide.app.Runtime<StreamApp, TestMsg> = oxide.app.Runtime.new(app, 360.0, 480.0)
+    let harness = oxide.test.Harness.new<TestMsg>(512u64, 360.0, 480.0)
+    (move rt, move harness)
+}
+
+fn stream_row_id() -> ui.Id {
+    ui.Id.root().child("chat_app").child("history").child("history_list").index(2u64)
+}
+
+test "deltas grow the one message element in place; the Working line lives and dies with the run" {
+    let t = oxide.theme.Theme.dark()
+    let p = resolve(t)
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    let row_id = stream_row_id()
+    let msg_id = row_id.child("msg")
+    let working_id = row_id.child("working")
+    // One message element, with the "Working" line under it. (Natural
+    // heights are the engine's font metrics, not the token ruler the
+    // declared heights use — see the component header — so the harness
+    // asserts the relationships: one natural line now, whole natural
+    // lines as the text grows, the row exactly its two elements.)
+    assert h.has(msg_id)
+    assert h.has(working_id)
+    let msg_r = h.expect_rect(msg_id)
+    let working_r = h.expect_rect(working_id)
+    let line_nat = msg_r.h - p.gap
+    assert line_nat > 0.0
+    assert near(working_r.y, msg_r.y + msg_r.h)
+    assert near(h.expect_rect(row_id).h, msg_r.h + working_r.h)
+    // Two deltas land. The history still holds three rows — growth is in
+    // place, not a new element per piece — and the same message element
+    // now holds three lines.
+    let _ = h.dispatch(mut rt, TestMsg.Grow)
+    let _ = h.dispatch(mut rt, TestMsg.Grow)
+    let _ = h.step(mut rt)
+    assert rt.state.msgs.count() == 3u64
+    assert h.has(msg_id)
+    assert near(h.expect_rect(msg_id).h, 3.0 * line_nat + p.gap)
+    assert h.has(working_id)
+    // The run ends: the "Working" line is gone, the message element is
+    // the same element holding the final text, unchanged in height.
+    let _ = h.dispatch(mut rt, TestMsg.End)
+    let _ = h.step(mut rt)
+    assert !h.has(working_id)
+    assert h.has(msg_id)
+    assert near(h.expect_rect(msg_id).h, 3.0 * line_nat + p.gap)
+    assert rt.state.msgs.count() == 3u64
+}
+
+test "a long line wraps, and the Working line stays under the wrapped text" {
+    // A caller that under-declares (one line for text that wraps) still
+    // gets the engine's real wrapped height for the realized row — the
+    // message list stacks realized rows by natural height — and the
+    // "Working" line sits under all of it, not under the first line.
+    // The one-line natural height is measured from the short-text app of
+    // the previous test's shape, booted here for a same-run reference.
+    let t = oxide.theme.Theme.dark()
+    let (short_rt, short_h) = boot()
+    let _ = short_h.step(mut short_rt)
+    let one_line_h = short_h.expect_rect(stream_row_id().child("msg")).h
+    let app = StreamApp {
+        msgs: oxide.msglist.State.new(480.0),
+        text: "This reply runs long enough that it cannot fit on a single line of the chat at this width, so it wraps onto further lines as it grows.",
+        live: true,
+        lines: 1u64,
+    }
+    app.msgs.append([
+        oxide.msglist.text_row_h(t, .User, 1u64),
+        oxide.msglist.text_row_h(t, .Agent, 1u64),
+        row_h(t, 1u64, true),
+    ])
+    let rt: oxide.app.Runtime<StreamApp, TestMsg> = oxide.app.Runtime.new(app, 360.0, 480.0)
+    let h = oxide.test.Harness.new<TestMsg>(512u64, 360.0, 480.0)
+    let _ = h.step(mut rt)
+    let row_id = stream_row_id()
+    let msg_r = h.expect_rect(row_id.child("msg"))
+    let working_r = h.expect_rect(row_id.child("working"))
+    assert msg_r.h > one_line_h
+    assert working_r.y >= msg_r.y + msg_r.h - 1.0
+}
