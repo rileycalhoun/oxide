@@ -1,0 +1,316 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Tests for oxide.composer: pure tests first — the morph resolution
+/// across the whole matrix (run state against field text) in both
+/// appearances, with the exact settled labels — then oxide.test
+/// harness tests over a tiny chat app whose composer state (field,
+/// run state, voice state) lives in the app, as the real chat screen
+/// keeps it. The harness cannot read element text, so the exact words
+/// are asserted in the pure tests through `resolve_action`, and the
+/// harness asserts presence, geometry, and message delivery.
+namespace oxide.composer
+
+// ---- Pure resolution tests (no rendering) ----
+
+test "outside a run the action is Send, enabled exactly while the field has text" {
+    for t in [oxide.theme.Theme.dark(), oxide.theme.Theme.light()] {
+        let empty = resolve_action(t, .Idle, false, "Ada")
+        assert empty.form is .Send
+        assert empty.label == "Send"
+        assert empty.label == SEND_LABEL
+        assert !empty.enabled
+        assert empty.variant is oxide.button.Variant.Primary
+        assert empty.button.height == t.min_target
+        let bp = oxide.button.resolve(t, oxide.button.Variant.Primary, false)
+        assert empty.button.bg == bp.bg && empty.button.fg == bp.fg
+
+        let text = resolve_action(t, .Idle, true, "Ada")
+        assert text.form is .Send
+        assert text.label == "Send"
+        assert text.enabled
+        let ep = oxide.button.resolve(t, oxide.button.Variant.Primary, true)
+        assert text.button.bg == ep.bg && text.button.fg == ep.fg
+    }
+}
+
+test "during a run the action is Stop while the field is empty and Send once there is text" {
+    for t in [oxide.theme.Theme.dark(), oxide.theme.Theme.light()] {
+        let stop = resolve_action(t, .Running, false, "Ada")
+        assert stop.form is .Stop
+        // Section 26's one stop label, with the agent's name in it.
+        assert stop.label == "Stop Ada's run"
+        assert stop.enabled
+        assert stop.variant is oxide.button.Variant.Primary
+        let bp = oxide.button.resolve(t, oxide.button.Variant.Primary, true)
+        assert stop.button.bg == bp.bg && stop.button.fg == bp.fg
+
+        // Typing or dictating during the run flips the same button to Send.
+        let send = resolve_action(t, .Running, true, "Ada")
+        assert send.form is .Send
+        assert send.label == "Send"
+        assert send.enabled
+
+        // The text sent or cleared, the run still active: Stop again.
+        // This is the same resolution input as the first case, asserted
+        // as its own row of the matrix because it is the morph's return.
+        let back = resolve_action(t, .Running, false, "Ada")
+        assert back.form is .Stop
+        assert back.label == "Stop Ada's run"
+    }
+}
+
+test "the stop label carries the caller's agent name verbatim" {
+    assert stop_label("Ada") == "Stop Ada's run"
+    assert stop_label("Bo") == "Stop Bo's run"
+    assert stop_label("Richelle's helper") == "Stop Richelle's helper's run"
+}
+
+test "a stop in flight is the disabled Stopping form, whatever the field holds" {
+    for t in [oxide.theme.Theme.dark(), oxide.theme.Theme.light()] {
+        let stopping = resolve_action(t, .Stopping, false, "Ada")
+        assert stopping.form is .Stopping
+        assert stopping.label == "Stopping…"
+        assert stopping.label == STOPPING_LABEL
+        assert !stopping.enabled
+        let bp = oxide.button.resolve(t, oxide.button.Variant.Primary, false)
+        assert stopping.button.bg == bp.bg && stopping.button.fg == bp.fg
+
+        // The stop is in flight even if the user types meanwhile: the
+        // run is ending and the button stays disabled.
+        let typing = resolve_action(t, .Stopping, true, "Ada")
+        assert typing.form is .Stopping
+        assert !typing.enabled
+    }
+}
+
+// ---- Harness tests (oxide.test) ----
+
+enum TestMsg {
+    Changed(ui.FieldChange)
+    Send
+    Stop
+    VoiceStart
+    VoiceStop
+    StartRun
+    EndRun
+    ClearField
+    VoiceIdle
+    VoiceListening
+    VoiceUnavailable
+    VoiceNone
+}
+
+/// The tiny chat app: one composer whose state the app owns, as the
+/// real chat screen will. The stop handler moves the run state to
+/// Stopping, as the real caller does on the stop tap, and EndRun
+/// returns it to Idle, as the run's end does.
+struct ChatApp {
+    field: ui.TextField = ui.TextField {}
+    run: RunState = .Idle
+    voice: Option<oxide.voicebutton.State> = .None
+    sends: u64 = 0u64
+    stops: u64 = 0u64
+    voice_starts: u64 = 0u64
+    voice_stops: u64 = 0u64
+}
+
+impl oxide.app.App<TestMsg> for ChatApp {
+    fn draw(s: ChatApp, mut v: ui.View<TestMsg>) {
+        let t = oxide.theme.Theme.dark()
+        let root_st = v.style(ui.Style { bg: .Some(t.surface) })
+        v.col("chat_app", ui.Box { style: root_st, w: .Fill, h: .Fill, align: .Start, justify: .Start }) { mut v =>
+            composer(
+                mut v, t, "composer", "Message", s.field, s.run, "Ada", s.voice,
+                |move c| TestMsg.Changed(move c),
+                TestMsg.Send, TestMsg.Stop, TestMsg.VoiceStart, TestMsg.VoiceStop,
+            )
+        }
+    }
+
+    fn on_event(mut s: ChatApp, ev: oxide.app.Event, mut host: oxide.app.Host) {
+        let _ = s
+        let _ = ev
+        let _ = host
+    }
+
+    fn update(mut s: ChatApp, msg: TestMsg, mut cmds: oxide.app.Cmds<TestMsg>) {
+        let _ = cmds
+        match msg {
+            .Changed(change) => { let _ = s.field.apply_change(change) }
+            .Send => s.sends += 1u64
+            .Stop => {
+                s.stops += 1u64
+                s.run = .Stopping
+            }
+            .VoiceStart => s.voice_starts += 1u64
+            .VoiceStop => s.voice_stops += 1u64
+            .StartRun => s.run = .Running
+            .EndRun => s.run = .Idle
+            .ClearField => s.field = ui.TextField {}
+            .VoiceIdle => s.voice = .Some(oxide.voicebutton.State.Idle)
+            .VoiceListening => s.voice = .Some(oxide.voicebutton.State.Listening)
+            .VoiceUnavailable => s.voice = .Some(oxide.voicebutton.State.Unavailable)
+            .VoiceNone => s.voice = .None
+        }
+    }
+}
+
+fn boot() -> (oxide.app.Runtime<ChatApp, TestMsg>, oxide.test.Harness<TestMsg>) {
+    let rt: oxide.app.Runtime<ChatApp, TestMsg> = oxide.app.Runtime.new(ChatApp {}, 360.0, 480.0)
+    let harness = oxide.test.Harness.new<TestMsg>(512u64, 360.0, 480.0)
+    (move rt, move harness)
+}
+
+fn composer_id() -> ui.Id { ui.Id.root().child("chat_app").child("composer") }
+
+fn entry_id() -> ui.Id { composer_id().child("composer_field").child("composer_field_input") }
+
+fn action_id() -> ui.Id { composer_id().child("composer_action") }
+
+fn voice_id() -> ui.Id { composer_id().child("composer_voice") }
+
+fn press_at(mut h: oxide.test.Harness<TestMsg>, mut rt: oxide.app.Runtime<ChatApp, TestMsg>, id: ui.Id) {
+    let r = h.expect_rect(id)
+    let _ = h.down(mut rt, r.x + r.w / 2.0, r.y + r.h / 2.0)
+    let _ = h.up(mut rt, r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+fn type_text(mut h: oxide.test.Harness<TestMsg>, mut rt: oxide.app.Runtime<ChatApp, TestMsg>, text: str) {
+    press_at(mut h, mut rt, entry_id())
+    let _ = h.text_input(mut rt, text)
+    let _ = h.step(mut rt)
+}
+
+test "typing during a run flips the action from Stop to Send, and clearing flips it back" {
+    let (rt, h) = boot()
+    let _ = h.dispatch(mut rt, TestMsg.StartRun)
+    let _ = h.step(mut rt)
+    assert h.has(action_id())
+    assert h.has(action_id().child("composer_action_label"))
+    // Empty field during a run: the action is Stop.
+    press_at(mut h, mut rt, action_id())
+    assert rt.state.stops == 1u64
+    assert rt.state.sends == 0u64
+    // The stop tap moved the app's run state to Stopping; end the run
+    // and start a fresh one so the field can be typed into.
+    let _ = h.dispatch(mut rt, TestMsg.EndRun)
+    let _ = h.dispatch(mut rt, TestMsg.StartRun)
+    let _ = h.step(mut rt)
+    type_text(mut h, mut rt, "follow up")
+    assert rt.state.field.value == "follow up"
+    // Text present during the run: the same button is now Send.
+    press_at(mut h, mut rt, action_id())
+    assert rt.state.sends == 1u64
+    assert rt.state.stops == 1u64
+    // The caller clears the field when it sends; the run is still
+    // active, so the button returns to Stop.
+    let _ = h.dispatch(mut rt, TestMsg.ClearField)
+    let _ = h.step(mut rt)
+    press_at(mut h, mut rt, action_id())
+    assert rt.state.stops == 2u64
+    assert rt.state.sends == 1u64
+}
+
+test "Send with an empty field delivers nothing" {
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    assert h.has(action_id())
+    press_at(mut h, mut rt, action_id())
+    assert rt.state.sends == 0u64
+    assert rt.state.stops == 0u64
+}
+
+test "pressing Stop delivers the stop message, then the disabled Stopping form delivers nothing" {
+    let (rt, h) = boot()
+    let _ = h.dispatch(mut rt, TestMsg.StartRun)
+    let _ = h.step(mut rt)
+    press_at(mut h, mut rt, action_id())
+    assert rt.state.stops == 1u64
+    // The app moved its run state to Stopping on the tap, so the
+    // redrawn button is the disabled Stopping form: a second press
+    // delivers nothing.
+    let _ = h.step(mut rt)
+    press_at(mut h, mut rt, action_id())
+    assert rt.state.stops == 1u64
+    assert rt.state.sends == 0u64
+    // The run ends; the state returns to Idle and the button is Send
+    // again, disabled while the field is still empty.
+    let _ = h.dispatch(mut rt, TestMsg.EndRun)
+    let _ = h.step(mut rt)
+    press_at(mut h, mut rt, action_id())
+    assert rt.state.sends == 0u64
+    assert rt.state.stops == 1u64
+}
+
+test "hardware Enter sends while the field has text, and does nothing in the other forms" {
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    type_text(mut h, mut rt, "hello")
+    let _ = h.key(mut rt, ui.KeyIn.Enter, ui.Mods {})
+    assert rt.state.sends == 1u64
+    // Field cleared, no run: Send is disabled and Enter delivers nothing.
+    let _ = h.dispatch(mut rt, TestMsg.ClearField)
+    let _ = h.step(mut rt)
+    press_at(mut h, mut rt, entry_id())
+    let _ = h.key(mut rt, ui.KeyIn.Enter, ui.Mods {})
+    assert rt.state.sends == 1u64
+    // During a run with an empty field the button is Stop, and Enter
+    // never stops a run.
+    let _ = h.dispatch(mut rt, TestMsg.StartRun)
+    let _ = h.step(mut rt)
+    let _ = h.key(mut rt, ui.KeyIn.Enter, ui.Mods {})
+    assert rt.state.stops == 0u64
+    assert rt.state.sends == 1u64
+    // Text during the run: Enter sends the follow-up, like the button.
+    type_text(mut h, mut rt, "and this")
+    let _ = h.key(mut rt, ui.KeyIn.Enter, ui.Mods {})
+    assert rt.state.sends == 2u64
+    assert rt.state.stops == 0u64
+}
+
+test "the voice button renders when a voice state is supplied and is absent when not" {
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    // No voice state supplied: no voice button in the row at all.
+    assert !h.has(voice_id())
+    let _ = h.dispatch(mut rt, TestMsg.VoiceIdle)
+    let _ = h.step(mut rt)
+    assert h.has(voice_id())
+    assert h.has(voice_id().child("composer_voice_label"))
+    assert h.expect_rect(voice_id()).h == oxide.theme.Theme.dark().min_target
+    press_at(mut h, mut rt, voice_id())
+    assert rt.state.voice_starts == 1u64
+    assert rt.state.voice_stops == 0u64
+    // Listening: the same button is the stop control.
+    let _ = h.dispatch(mut rt, TestMsg.VoiceListening)
+    let _ = h.step(mut rt)
+    assert h.has(voice_id())
+    press_at(mut h, mut rt, voice_id())
+    assert rt.state.voice_stops == 1u64
+    assert rt.state.voice_starts == 1u64
+    // Unavailable: oxide.voicebutton draws nothing for the state.
+    let _ = h.dispatch(mut rt, TestMsg.VoiceUnavailable)
+    let _ = h.step(mut rt)
+    assert !h.has(voice_id())
+    // And with the state withdrawn the button is gone again.
+    let _ = h.dispatch(mut rt, TestMsg.VoiceIdle)
+    let _ = h.step(mut rt)
+    assert h.has(voice_id())
+    let _ = h.dispatch(mut rt, TestMsg.VoiceNone)
+    let _ = h.step(mut rt)
+    assert !h.has(voice_id())
+}
+
+test "long text stays in the one-line entry at the floor height, with the full value kept" {
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    // Blood v0.0.22's field is single-line (see the component header):
+    // the entry never grows, and overflow scrolls horizontally inside
+    // it. What the harness can honestly assert is the fixed height and
+    // the untruncated stored value.
+    let long = "a message long enough to overflow the entry several times over, with more words after that to be sure"
+    type_text(mut h, mut rt, long)
+    assert rt.state.field.value == long
+    assert h.expect_rect(entry_id()).h == oxide.theme.Theme.dark().min_target
+    assert h.expect_rect(action_id()).h == oxide.theme.Theme.dark().min_target
+}
