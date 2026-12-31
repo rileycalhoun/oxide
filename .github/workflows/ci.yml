@@ -39,14 +39,19 @@ jobs:
           tar -xzf "/tmp/$asset" -C "$HOME/.local/blood"
           echo "$HOME/.local/blood" >> "$GITHUB_PATH"
 
-      - name: Check, lint, and test
+      - name: blood check
+        env:
+          BLOOD_CC: ${{ github.workspace }}/tools/ci/blood-cc-clang
+        run: |
+          chmod +x tools/ci/blood-cc-clang
+          blood --version
+          blood check
+
+      - name: blood lint
         env:
           BLOOD_CC: ${{ github.workspace }}/tools/ci/blood-cc-clang
         run: |
           set -eu
-          chmod +x tools/ci/blood-cc-clang
-          blood --version
-          blood check
           # Lint gate covers the framework and kit packages, which are clean.
           # pkg/oxide.test, apps/terminal, and tools/oxide each carry one
           # pre-existing lint warning in code this build does not own; they
@@ -60,7 +65,25 @@ jobs:
               blood lint "$d"
             fi
           done
-          for d in apps/*/ pkg/*/; do
+
+      - name: blood test (apps)
+        env:
+          BLOOD_CC: ${{ github.workspace }}/tools/ci/blood-cc-clang
+        run: |
+          set -eu
+          for d in apps/*/; do
+            if [ -f "${d}package.blood" ]; then
+              echo "== blood test $d"
+              blood test "$d"
+            fi
+          done
+
+      - name: blood test (packages)
+        env:
+          BLOOD_CC: ${{ github.workspace }}/tools/ci/blood-cc-clang
+        run: |
+          set -eu
+          for d in pkg/*/; do
             if [ -f "${d}package.blood" ]; then
               echo "== blood test $d"
               blood test "$d"
