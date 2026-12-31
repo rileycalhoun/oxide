@@ -1,0 +1,410 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Oxide kit Activity summary (oxide.activity): the collapsed summary of
+/// one run's bash calls in the reply's space (section 26). Done calls
+/// collapse into one muted line in the settled form "12 calls done", one
+/// type step below the reply text; tapping it expands the full list of
+/// done lines in place, and tapping again collapses it. Failed lines
+/// stay listed individually, before and after the summary expands,
+/// because each one carries its own outcome; tapping a failed line
+/// expands its detail in place — the full command and captured output —
+/// in a region that is capped and scrollable, so one huge log cannot
+/// take over the chat.
+///
+/// State split: the caller owns everything stateful — the lines (one per
+/// finished call, in call order, worded by the caller in the past tense
+/// per section 26), whether the summary is expanded, and which failed
+/// line's detail is open (that line carries a `Detail`; the rest carry
+/// none). The component owns presentation only: the summary's wording
+/// and paint, the layout, and the declared-height arithmetic. Expansion
+/// is instant; the component declares no animation of any kind, so
+/// reduced-motion hosts lose nothing.
+///
+/// Paint: the summary and the done lines sit at oxide.msglist's Activity
+/// paint — the secondary step in the muted colour — resolved here from
+/// the same tokens so the two packages cannot drift in values; the test
+/// suite pins the equality against `oxide.msglist.row_paint(t,
+/// .Activity)`. A failed line keeps the same step, in the error colour:
+/// the distinction is carried first by the outcome words in the line
+/// itself ("Tests failed (exit 1)"), as section 26 settles — states are
+/// told by wording and a marker, never by colour alone — and the colour
+/// is only the marker behind the words. The detail's command and output
+/// sit one step further down, at the caption step.
+///
+/// The summary line and each failed line are press targets (tapping
+/// toggles the summary, tapping a failed line toggles its detail), so
+/// each is drawn at the theme's minimum target height with the text
+/// centred in it; the line of words itself stays one line tall. Done
+/// lines are not targets and keep their natural line height.
+///
+/// The detail cap: section 26 settles that expanded output is "capped
+/// and scrollable" but fixes no size, so the cap is this component's
+/// named constant, `OUTPUT_CAP_LINES` of caption lines; the region's
+/// height is the smaller of the caller's declared line count and the
+/// cap, and the region scrolls (Blood v0.0.22's `ui.View.scroll`, whose
+/// offset the engine owns, scoped to the region's key) when the content
+/// is taller.
+///
+/// Heights: `block_h` is the height the caller declares to the message
+/// list's state for this row, and `grow_last` is how the caller keeps
+/// it current as the summary or a detail opens and closes (the list's
+/// own documentation names an expanding activity summary as the case).
+/// The arithmetic is on the same token ruler as every text row in the
+/// list, with two component rules on top: press rows declare at the
+/// target floor, and the detail region declares at its capped height.
+/// The caller counts wrapped lines, exactly as it does for every plain
+/// text row: Blood v0.0.22 exposes no wrapped-line count, so a pure
+/// (text, width) -> height function would have to invent the wrap. Done
+/// lines declare at one line per line unless the caller counts their
+/// wraps in `Counts.done_lines`; a failed line declares at the floor
+/// even if its words wrap past it. A wrong estimate is absorbed the
+/// same way the list absorbs every estimate (see oxide.msglist's
+/// header): realized rows stack by natural height from the anchor, so
+/// it costs window accuracy, never a moved anchor row.
+///
+/// Announcements: this component announces nothing. Section 26 settles
+/// that single activity lines are not announced (that would flood a
+/// screen reader) and the summary is one of those lines; the run's own
+/// start and ending announcements are the caller's, through oxide.app's
+/// `Cmds.announce`, as oxide.streamtext's header records.
+///
+/// Element ids: the standalone draw's column is the caller's `key`; the
+/// summary row is `"<key>_summary"` and its words `"<key>_summary_text"`;
+/// line `i` (in the caller's order) is `"<key>_line<i>"` — a failed
+/// line's press row, whose words are `"<key>_line<i>_text"`, or a done
+/// line's text element itself; an open detail is `"<key>_detail<i>"`,
+/// its command `"<key>_detail<i>_cmd"` and its output
+/// `"<key>_detail<i>_out"`. Inside a message list, `row` draws at the
+/// row's index and the same suffixes appear without the `"<key>_"`
+/// prefix, as with oxide.msglist's own row subtrees.
+namespace oxide.activity
+
+/// The detail region's cap, in caption lines: section 26 settles that
+/// expanded output is capped, and fixes no size, so the size is the
+/// component's own constant. Ten lines of log is room to read a failure
+/// without letting one huge output take over the chat; the rest is one
+/// scroll away inside the region.
+pub const OUTPUT_CAP_LINES: u64 = 10u64
+
+/// One failed line's expanded detail: the full command and the captured
+/// output, as the caller holds them (section 26: paths in the command
+/// are the caller's workspace-relative wording, and the output is the
+/// caller's to have made safe — the line shows no internal detail by
+/// default, and what the detail shows is what the caller hands over).
+/// `lines` is the caller's count of the wrapped lines the command and
+/// output take together at the chat's width; it sizes the region, up
+/// to the cap.
+pub struct Detail {
+    pub command: str
+    pub output: str
+    pub lines: u64
+}
+
+/// One finished call's line, in call order. `text` is the caller's
+/// past-tense wording: a verb and its target for a done call ("Ran the
+/// tests"), past tense plus the outcome for a failed one ("Tests failed
+/// (exit 1)"). `detail` is present exactly while a failed line's detail
+/// is expanded; done lines never carry one.
+pub struct Line {
+    pub text: str
+    pub failed: bool
+    pub detail: Option<Detail>
+}
+
+/// Paint and geometry for the block, resolved from theme tokens. Kept
+/// as plain data so tests can assert the token mapping without
+/// rendering a frame.
+pub struct Paint {
+    /// Summary and done lines: the muted colour (oxide.msglist's
+    /// Activity paint, from the same tokens).
+    pub fg: ui.Color
+    /// The secondary step: one step below the reply text.
+    pub font: ui.Font
+    /// One line at the secondary step.
+    pub text_h: f32
+    /// The failed line's colour: the error role, behind outcome words
+    /// that carry the meaning on their own.
+    pub failed_fg: ui.Color
+    /// The detail command's colour: the full text colour.
+    pub detail_fg: ui.Color
+    /// The detail output's colour: muted, as bulk text under the
+    /// command.
+    pub output_fg: ui.Color
+    /// The caption step: one step below the lines themselves.
+    pub detail_font: ui.Font
+    /// One line at the caption step.
+    pub detail_h: f32
+    /// The detail region's capped height: `OUTPUT_CAP_LINES` lines.
+    pub cap_h: f32
+    /// The press rows' height: the theme's minimum touch target. The
+    /// summary row and each failed row are drawn at least this tall.
+    pub min_h: f32
+    /// Spacing between the block's elements.
+    pub line_gap: f32
+    /// Spacing after the block, before the next row: the same token gap
+    /// oxide.msglist bakes into its text rows.
+    pub gap: f32
+    pub hover_bg: ui.Color
+    pub pressed_bg: ui.Color
+}
+
+/// Resolve the paint from `t`'s tokens: lines at the secondary step in
+/// the muted colour (the Activity kind's paint), failed lines in the
+/// error colour, the detail at the caption step, press feedback mixed
+/// over the surface like the agent row's.
+pub fn resolve(t: oxide.theme.Theme) -> Paint {
+    Paint {
+        fg: t.muted_text,
+        font: t.font(t.secondary),
+        text_h: t.secondary.size_pt * t.secondary.line_height,
+        failed_fg: t.error,
+        detail_fg: t.text,
+        output_fg: t.muted_text,
+        detail_font: t.font(t.caption),
+        detail_h: t.caption.size_pt * t.caption.line_height,
+        cap_h: OUTPUT_CAP_LINES.to_f32() * t.caption.size_pt * t.caption.line_height,
+        min_h: t.min_target,
+        line_gap: t.space_xs,
+        gap: t.space_sm,
+        hover_bg: ui.Color.mix_srgb(t.surface, t.text, 0.08),
+        pressed_bg: ui.Color.mix_srgb(t.surface, t.text, 0.16),
+    }
+}
+
+/// The summary line's settled form (section 26): the done count and
+/// "calls done" — "12 calls done", and "1 call done" for one. The
+/// component composes it so the form lives in exactly one place; the
+/// caller supplies only the count (its own lines, counted by
+/// `done_count`, or its activity events').
+pub fn summary_text(done: u64) -> str {
+    let s = ""
+    s.push_u64(done)
+    s.push(if done == 1u64 { " call done" } else { " calls done" })
+    s
+}
+
+/// How many of `lines` are done lines: the count the summary line
+/// shows. Failed lines are never counted — they are listed, not
+/// summarised.
+pub fn done_count(lines: Vec<Line>) -> u64 {
+    let n = 0u64
+    for i in 0..lines.len() {
+        match lines.get_view(i) {
+            .Some(line) => { if !line.failed { n += 1u64 } }
+            .None => {}
+        }
+    }
+    n
+}
+
+/// The caller's line counts for one block, feeding `block_h`. The
+/// caller owns the text and the width it lays out at, so it counts
+/// wrapped lines; the component's part is the arithmetic.
+@derive(Copy)
+pub struct Counts {
+    /// Done lines the expanded block draws.
+    pub done_items: u64
+    /// Their wrapped lines in total (one per line unless the caller
+    /// counts a wrap).
+    pub done_lines: u64
+    /// Failed lines drawn (always, expanded or not).
+    pub failed: u64
+    /// Wrapped lines in the open detail's command and output together;
+    /// 0 while no detail is open. Must match the open `Detail`'s
+    /// `lines`.
+    pub detail_lines: u64
+}
+
+/// The detail region's height for `lines` declared lines: the lines at
+/// the caption step, capped at `OUTPUT_CAP_LINES` of them. Any amount
+/// of output beyond the cap changes nothing — the region scrolls.
+pub fn detail_region_h(t: oxide.theme.Theme, lines: u64) -> f32 {
+    let p = resolve(t)
+    region_h(p, lines)
+}
+
+fn region_h(p: Paint, lines: u64) -> f32 {
+    let natural = lines.to_f32() * p.detail_h
+    if natural < p.cap_h { natural } else { p.cap_h }
+}
+
+/// The height the caller declares to the message list's state for the
+/// block: the summary row at the target floor, the done lines while
+/// expanded (nothing for them while collapsed — they are not drawn),
+/// each failed row at the target floor, the detail region at its
+/// capped height while one is open, the spacing between elements, and
+/// the token gap after the block.
+pub fn block_h(t: oxide.theme.Theme, expanded: bool, c: Counts) -> f32 {
+    let p = resolve(t)
+    let items = if expanded { c.done_items } else { 0u64 }
+    let done_h = if expanded { c.done_lines.to_f32() * p.text_h } else { 0.0 }
+    let detail_h = if c.detail_lines > 0u64 { region_h(p, c.detail_lines) } else { 0.0 }
+    let elems = 1u64 + items + c.failed + if c.detail_lines > 0u64 { 1u64 } else { 0u64 }
+    p.min_h + done_h + c.failed.to_f32() * p.min_h + detail_h
+        + p.line_gap * (elems - 1u64).to_f32() + p.gap
+}
+
+fn line_key(prefix: str, i: u64) -> str {
+    let s = std.text.concat(prefix, "line")
+    s.push_u64(i)
+    s
+}
+
+fn detail_key(prefix: str, i: u64) -> str {
+    let s = std.text.concat(prefix, "detail")
+    s.push_u64(i)
+    s
+}
+
+/// The summary row: one press target at the target floor, the composed
+/// summary words centred in it, delivering the caller's toggle message.
+fn summary_el<Msg>(mut v: ui.View<Msg>, p: Paint, prefix: str, text: str, move msg: Msg) {
+    let key = std.text.concat(prefix, "summary")
+    let st = v.style(ui.Style {
+        hover_bg: .Some(p.hover_bg),
+        pressed_bg: .Some(p.pressed_bg),
+        clip_children: true,
+    })
+    let inner = key.clone()
+    let owned = text.clone()
+    v.row(key, ui.Box { style: st, w: .Fill, h: .Hug, min_h: p.min_h, align: .Center }) { mut v =>
+        let tst = v.style(ui.Style { color: .Some(p.fg), font: p.font, clip_children: true })
+        let tk = std.text.concat(inner, "_text")
+        v.text_box(tk, owned, .Fill, .Hug, tst)
+    }
+    v.on_click(move msg)
+}
+
+/// One done line: plain muted text at the secondary step. Not a press
+/// target; it is part of what the summary's tap revealed.
+fn done_el<Msg>(mut v: ui.View<Msg>, p: Paint, prefix: str, i: u64, text: str) {
+    let st = v.style(ui.Style { color: .Some(p.fg), font: p.font, clip_children: true })
+    v.text_box(line_key(prefix, i), text, .Fill, .Hug, st)
+}
+
+/// One failed line: a press target at the target floor, its words in
+/// the error colour (the outcome words in the text carry the meaning;
+/// the colour is the marker behind them), delivering the caller's
+/// detail message for this line's index.
+fn failed_el<Msg>(mut v: ui.View<Msg>, p: Paint, prefix: str, i: u64, text: str, move msg: Msg) {
+    let key = line_key(prefix, i)
+    let st = v.style(ui.Style {
+        hover_bg: .Some(p.hover_bg),
+        pressed_bg: .Some(p.pressed_bg),
+        clip_children: true,
+    })
+    let inner = key.clone()
+    let owned = text.clone()
+    v.row(key, ui.Box { style: st, w: .Fill, h: .Hug, min_h: p.min_h, align: .Center }) { mut v =>
+        let tst = v.style(ui.Style { color: .Some(p.failed_fg), font: p.font, clip_children: true })
+        let tk = std.text.concat(inner, "_text")
+        v.text_box(tk, owned, .Fill, .Hug, tst)
+    }
+    v.on_click(move msg)
+}
+
+/// An open detail: the full command and the captured output in a
+/// scroll region of the capped height. The strings are cloned for the
+/// scroll closure; the region's own key scopes its scroll offset, so
+/// the position survives redraws while the caller keeps the key.
+fn detail_el<Msg>(mut v: ui.View<Msg>, p: Paint, prefix: str, i: u64, command: str, output: str, lines: u64) {
+    let key = detail_key(prefix, i)
+    let inner = key.clone()
+    let cmd = command.clone()
+    let out = output.clone()
+    v.scroll(key, ui.Box { w: .Fill, h: .Fixed { pt: region_h(p, lines) }, gap: p.line_gap }) { mut v =>
+        let cst = v.style(ui.Style { color: .Some(p.detail_fg), font: p.detail_font, clip_children: true })
+        let ck = std.text.concat(inner, "_cmd")
+        v.text_box(ck, cmd, .Fill, .Hug, cst)
+        let ost = v.style(ui.Style { color: .Some(p.output_fg), font: p.detail_font, clip_children: true })
+        let ok = std.text.concat(inner, "_out")
+        v.text_box(ok, out, .Fill, .Hug, ost)
+    }
+}
+
+/// The block's children, drawn into the block's column: the summary
+/// row, then the caller's lines in call order — done lines only while
+/// expanded, failed lines always, each open detail under its line.
+fn body<Msg>(
+    mut v: ui.View<Msg>,
+    p: Paint,
+    prefix: str,
+    lines: Vec<Line>,
+    expanded: bool,
+    move on_toggle: Msg,
+    on_detail: |u64| -> Msg,
+) {
+    summary_el(mut v, p, prefix, summary_text(done_count(lines)), on_toggle)
+    for i in 0..lines.len() {
+        match lines.get_view(i) {
+            .Some(line) => {
+                if line.failed {
+                    failed_el(mut v, p, prefix, i, line.text, on_detail(i))
+                    match line.detail {
+                        .Some(d) => detail_el(mut v, p, prefix, i, d.command.clone(), d.output.clone(), d.lines),
+                        .None => {}
+                    }
+                } else if expanded {
+                    done_el(mut v, p, prefix, i, line.text)
+                }
+            }
+            .None => {}
+        }
+    }
+}
+
+/// Draw the activity block as its own column under `key` (outside a
+/// message list; inside one, use `row`). `lines` are the caller's
+/// finished calls in call order and `expanded` whether the summary is
+/// open; `on_toggle` is the message the summary row's press delivers,
+/// and `on_detail(i)` the message a press on failed line `i` delivers.
+/// The caller answers both by flipping its own state and re-declaring
+/// the row's height with `block_h` (through the list state's
+/// `grow_last` while the block is the last row).
+pub fn block<Msg>(
+    mut v: ui.View<Msg>,
+    t: oxide.theme.Theme,
+    key: str,
+    lines: Vec<Line>,
+    expanded: bool,
+    move on_toggle: Msg,
+    on_detail: |u64| -> Msg,
+) {
+    let p = resolve(t)
+    let prefix = std.text.concat(key, "_")
+    let box = ui.Box {
+        w: .Fill,
+        h: .Hug,
+        gap: p.line_gap,
+        pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: p.gap },
+    }
+    v.col(key, box) { mut v =>
+        body(mut v, p, prefix, lines, expanded, on_toggle, on_detail)
+    }
+}
+
+/// Draw the activity block as a message-list row at index `ix`, to be
+/// called by name from oxide.msglist's rows closure like any custom
+/// row. The caller keeps the row's declared height current with
+/// `block_h` (via `State.grow_last` while the block is the last row,
+/// as it is while its run is live).
+pub fn row<Msg>(
+    mut v: ui.View<Msg>,
+    t: oxide.theme.Theme,
+    ix: u64,
+    lines: Vec<Line>,
+    expanded: bool,
+    move on_toggle: Msg,
+    on_detail: |u64| -> Msg,
+) {
+    let p = resolve(t)
+    let box = ui.Box {
+        w: .Fill,
+        h: .Hug,
+        gap: p.line_gap,
+        pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: p.gap },
+    }
+    v.col_ix(ix, box) { mut v =>
+        body(mut v, p, "", lines, expanded, on_toggle, on_detail)
+    }
+}

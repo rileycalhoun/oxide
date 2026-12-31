@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Oxide kit Streaming text (oxide.streamtext): one agent reply that grows
+/// in place as `text_delta` events arrive (sections 25 and 11), rendered as
+/// one message — a single text element holding the accumulated text, never
+/// a bubble per piece. The element's identity never changes between
+/// streaming and finished: the same element, under the same key or list
+/// index, simply holds more text, and when the run ends it holds the final
+/// text. A message list carrying the row therefore never re-lays it out as
+/// a different kind; the caller only updates the row's declared height
+/// (`row_h`, via oxide.msglist's `State.grow_last`) as the text grows.
+///
+/// State split: the caller owns everything stateful — the accumulated
+/// text (deltas applied in order, deduped by sequence number per section
+/// 11 before they reach this component) and the live flag. The component
+/// owns presentation only: paint, the "Working" line, and the declared-
+/// height arithmetic.
+///
+/// Paint: the reply is drawn at oxide.msglist's agent-message paint — the
+/// body step in the text colour — resolved here from the same tokens so
+/// the two packages cannot drift in values; the test suite pins the
+/// equality against `oxide.msglist.row_paint(t, .Agent)`. No bubble, no
+/// colour difference between who spoke: the words carry it, as in the
+/// list.
+///
+/// While the run is live, a static "Working" word stands under the text
+/// (section 35: reduced motion means no blinking cursor and no pulsing
+/// indicator; a static "Working" word shows instead). It is real text at
+/// the secondary step in the muted colour — one step below the reply, like
+/// the activity lines that share the reply's space (section 26) — and it
+/// involves no animation of any kind; this component declares none. When
+/// the run ends the word is simply not drawn; the text element above it
+/// does not move, because the word was always below it.
+///
+/// Announcements: this component never announces anything, and in
+/// particular never announces per delta. Section 35 settles that a screen
+/// reader announces the run starting, then its ending once (finished,
+/// failed, or stopped), and that the finished reply is then readable as
+/// one message. That is the caller's update-side business, done with
+/// oxide.app's `Cmds.announce` exactly twice per run: once when the run
+/// starts, once when its ending arrives. The sections settle no wording
+/// for those two announcements, so this component exposes no announcement
+/// strings; the caller speaks in its own words (the agent's name and the
+/// ending are the caller's facts in any case).
+///
+/// Heights: `row_h` is the height the caller declares to the message
+/// list's state for this row: the text's lines at the body step's line
+/// height, the token gap under the text, and the "Working" line while
+/// live. It is the same token ruler every plain text row in the list is
+/// declared with, and the non-live height equals
+/// `oxide.msglist.text_row_h(t, .Agent, lines)` exactly, so a finished
+/// streaming row is indistinguishable in declared height from any other
+/// agent row. It is a declaration, not a measurement: the engine lays
+/// text out by font metrics (a `ui.Font` carries no line height in
+/// v0.0.22), so a realized row's natural height can differ from its
+/// declared height — which the list's machinery already absorbs, since
+/// realized rows stack by natural height from the anchor and a wrong
+/// estimate costs window accuracy, never a moved anchor row (see
+/// oxide.msglist's header). The caller supplies the line count, exactly
+/// as it does for every plain text row: Blood v0.0.22 exposes text
+/// measurement only as a draw-time operation on a View
+/// (`View.measure_text`, a single-line advance width with a headless
+/// fallback) and no wrapped-line count anywhere, so a pure
+/// (text, width) -> height function would have to invent the wrap. The
+/// caller — which owns the text and the width it lays out at — counts
+/// lines; this component's part is the exact per-line and per-state
+/// arithmetic on the shared ruler.
+///
+/// Element ids: the standalone draw's column is the caller's `key`, the
+/// text element is `"<key>_msg"`, and the "Working" line is
+/// `"<key>_working"`. Inside a message list, `row` draws at the row's
+/// index and the two elements are `"msg"` and `"working"` under that
+/// index, as with oxide.msglist's own row subtrees.
+namespace oxide.streamtext
+
+/// The static word drawn under the reply while its run is live: settled
+/// by section 35 as the reduced-motion stand-in for any cursor or pulse.
+pub const WORKING_WORD: str = "Working"
+
+/// Paint and geometry for the streaming reply, resolved from theme
+/// tokens. Kept as plain data so tests can assert the token mapping
+/// without rendering a frame.
+pub struct Paint {
+    /// The reply text's colour: the theme text colour, as for an agent
+    /// message in the history.
+    pub fg: ui.Color
+    pub font: ui.Font
+    /// One line of reply text at the body step.
+    pub text_h: f32
+    /// Spacing under the text, before the "Working" line or the next
+    /// row: the same token gap oxide.msglist bakes into its text rows.
+    pub gap: f32
+    /// The "Working" line's colour: muted, one step below the reply.
+    pub working_fg: ui.Color
+    pub working_font: ui.Font
+    /// One line of the "Working" word at the secondary step.
+    pub working_h: f32
+}
+
+/// Resolve the paint from `t`'s tokens: the reply at the body step in
+/// the text colour (oxide.msglist's agent-message paint, from the same
+/// tokens), the "Working" line one step down and muted.
+pub fn resolve(t: oxide.theme.Theme) -> Paint {
+    Paint {
+        fg: t.text,
+        font: t.font(t.body),
+        text_h: t.body.size_pt * t.body.line_height,
+        gap: t.space_sm,
+        working_fg: t.muted_text,
+        working_font: t.font(t.secondary),
+        working_h: t.secondary.size_pt * t.secondary.line_height,
+    }
+}
+
+/// The height the caller declares to the message list's state for a
+/// streaming row of `lines` lines: the lines at the body step, the token
+/// gap under the text, and — while the run is live — the "Working" line.
+/// Growth is by whole lines: each line a delta adds raises the height by
+/// exactly one `text_h`. With `live` false this is
+/// `oxide.msglist.text_row_h(t, .Agent, lines)` exactly.
+pub fn row_h(t: oxide.theme.Theme, lines: u64, live: bool) -> f32 {
+    let p = resolve(t)
+    lines.to_f32() * p.text_h + p.gap + if live { p.working_h } else { 0.0 }
+}
+
+/// The reply's two elements, drawn under the given element keys: the
+/// accumulated text as one wrapping text element (its natural height is
+/// its lines plus the gap), and the "Working" line under it while live.
+fn body<Msg>(mut v: ui.View<Msg>, p: Paint, msg_key: str, working_key: str, text: str, live: bool) {
+    let st = v.style(ui.Style {
+        color: .Some(p.fg),
+        font: p.font,
+        pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: p.gap },
+        clip_children: true,
+    })
+    v.text_box(msg_key, text, .Fill, .Hug, st)
+    if live {
+        let wst = v.style(ui.Style { color: .Some(p.working_fg), font: p.working_font, clip_children: true })
+        v.text_box(working_key, WORKING_WORD, .Fill, .Hug, wst)
+    }
+}
+
+/// Draw the streaming reply as its own column under `key` (outside a
+/// message list; inside one, use `row`). `text` is the caller's
+/// accumulated reply so far and `live` whether its run is still going;
+/// redrawing with more text grows the same element in place.
+pub fn draw<Msg>(mut v: ui.View<Msg>, t: oxide.theme.Theme, key: str, text: str, live: bool) {
+    let p = resolve(t)
+    // The layout closure works from a clone of `key`: a closure may not
+    // capture a value that is also passed as a direct argument of the
+    // same call.
+    let inner_key = key.clone()
+    v.col(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        let msg_key = std.text.concat(inner_key, "_msg")
+        let working_key = std.text.concat(inner_key, "_working")
+        body(mut v, p, msg_key, working_key, text, live)
+    }
+}
+
+/// Draw the streaming reply as a message-list row at index `ix`, to be
+/// called by name from oxide.msglist's rows closure like any custom row.
+/// The caller keeps the row's declared height current with `row_h` (via
+/// `State.grow_last` as deltas land and when the run ends).
+pub fn row<Msg>(mut v: ui.View<Msg>, t: oxide.theme.Theme, ix: u64, text: str, live: bool) {
+    let p = resolve(t)
+    v.col_ix(ix, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        body(mut v, p, "msg", "working", text, live)
+    }
+}

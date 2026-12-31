@@ -1,0 +1,385 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Oxide kit Message list (oxide.msglist): one agent's chat history (sections
+/// 25 and 35, paging per section 11). Rows are caller-drawn in order, oldest
+/// to newest, as distinct kinds — user messages, agent messages, activity
+/// summaries, and plain error or stopped lines — and the list supplies the
+/// scroll machinery the settled behaviour needs: opening a chat starts at
+/// the newest message; the view stays pinned to the bottom only while the
+/// user is already there, so streaming text follows while the user reads the
+/// latest and never yanks the view while they read history; older pages are
+/// prepended without moving what is on screen; and the "New activity" button
+/// appears over the bottom while the user is scrolled up and new rows have
+/// arrived, and is the only jump-to-latest control in v1.
+///
+/// Why this is not built on oxide.list: the plain list's `ui.View.scroll`
+/// primitive keeps its offset inside the engine, keyed to the element, and
+/// v0.0.22 exposes no way to read it, set it, or hear that it changed — so
+/// none of start-at-newest, pinning, prepend stability, or a near-the-top
+/// signal can be built on it. Blood's other list primitive can: `ui.VList`
+/// is a caller-owned virtual list whose offset the caller reads and sets,
+/// whose layout places rows from an anchor row (a wrong estimate above the
+/// anchor never moves it), and whose prepend moves the anchor down with its
+/// row, so what is on screen stays. This component is the settled chat
+/// behaviour expressed over that machinery.
+///
+/// State split: the caller owns the rows (their text, their kinds, their
+/// order — history dedupe by message id is the caller's, per section 11,
+/// and is finished before rows reach this component) and owns a `State`
+/// value in its app state, which it feeds row heights to as pages and
+/// messages arrive. The component owns the scroll position inside `State`
+/// and nothing else. Row heights are the caller's numbers: `ui.VList` works
+/// from estimated heights, and Blood v0.0.22 gives an oxide.app app no
+/// post-layout hook to feed measured heights back (`ui.VList.measured`
+/// needs the scene's declaration and layout, which the App trait never
+/// hands out), so heights are never corrected here. Realized rows are still
+/// laid out by their natural heights from the anchor, so a wrong estimate
+/// costs window and clamp accuracy, never a moved anchor row; a caller that
+/// sizes text rows from the same font metrics it draws with (see
+/// `text_row_h`) stays exact for single-style rows. The standing rule for
+/// callers: draw every realized row at the height declared for it (a
+/// fixed-height row subtree, or `text_row`, whose natural height is its
+/// lines plus the gap), because realized rows stack by natural height.
+///
+/// Scroll input: wheel and pan input over the list region is offered to
+/// input handlers before the engine's own scroll handling, and hosts
+/// deliver touch drags as pan, which arrives as the same wheel kind. The
+/// draw attaches a handler to the component's root stack that turns each
+/// wheel/pan delta into the caller's scroll message (consuming the event;
+/// every other input kind passes through untouched, so presses and keys on
+/// rows behave exactly as if the handler were absent). The caller's update
+/// hands the delta to `State.scroll_by`. There is deliberately no other
+/// scroll control: no scrollbar thumb dragging API, no scroll-to-row, and
+/// no keyboard paging in v1 — the "New activity" button is the only jump.
+///
+/// Element ids, relative to the id the caller's `key` resolves to: the root
+/// stack is the key itself, the list is `"<key>_list"` with rows at index
+/// ids under it, and the "New activity" button is `"<key>_new"` (its label
+/// `"<key>_new_label"`) over a `"<key>_newbar"` positioning column. Rows draw in order, which is the focus order; the
+/// button, when present, comes last. The component declares no animation of
+/// its own, so reduced-motion hosts lose nothing: scroll changes are jumps
+/// between declared anchors, never animated glides.
+namespace oxide.msglist
+
+/// The distinct row kinds the history carries. The caller picks the kind per
+/// row; kinds differ in paint (see `row_paint`) and in how the caller draws
+/// them — an activity summary is the caller's own subtree (the Activity
+/// summary component, step 11), the rest are plain text rows (`text_row`).
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    User
+    Agent
+    Activity
+    ErrorLine
+    StoppedLine
+}
+
+/// Paint for the list itself, resolved from theme tokens. Kept as plain data
+/// so tests can assert the token mapping without rendering a frame.
+@derive(Copy)
+pub struct Paint {
+    /// Spacing after each row. `ui` lists track contiguous row heights with
+    /// no inter-row gap, so the gap is baked into the heights the caller
+    /// hands `State` (see `text_row_h`); it is exposed here so every caller
+    /// takes it from the same token.
+    pub gap: f32
+}
+
+/// Resolve the list's paint from `t`'s tokens.
+pub fn resolve(t: oxide.theme.Theme) -> Paint {
+    Paint { gap: t.space_sm }
+}
+
+/// Paint for one plain text row of a kind, resolved from theme tokens.
+@derive(Copy)
+pub struct RowPaint {
+    pub fg: ui.Color
+    pub font: ui.Font
+    /// One line's height at the kind's step.
+    pub text_h: f32
+}
+
+/// Resolve a kind's paint: user and agent messages are body text in the text
+/// colour (the words carry who spoke; no colour or bubble is settled, so
+/// none is invented); an activity summary is one step below the reply text
+/// in the muted colour (section 26); an error line is body text in the
+/// error colour, its words carrying the meaning; a stopped line is a quiet
+/// closing line, one step down and muted.
+pub fn row_paint(t: oxide.theme.Theme, kind: Kind) -> RowPaint {
+    let step = match kind {
+        .User | .Agent | .ErrorLine => t.body
+        .Activity | .StoppedLine => t.secondary
+    }
+    let fg = match kind {
+        .User | .Agent => t.text
+        .Activity | .StoppedLine => t.muted_text
+        .ErrorLine => t.error
+    }
+    RowPaint { fg, font: t.font(step), text_h: step.size_pt * step.line_height }
+}
+
+/// The height a caller hands `State` for a plain text row of `lines` lines:
+/// the lines at the kind's step plus the token gap after the row.
+pub fn text_row_h(t: oxide.theme.Theme, kind: Kind, lines: u64) -> f32 {
+    lines.to_f32() * row_paint(t, kind).text_h + resolve(t).gap
+}
+
+/// Caller-owned scroll state for one history. The caller keeps one in its
+/// app state, appends and prepends row heights as content arrives, applies
+/// scroll deltas from the draw's scroll message, and reads the signals
+/// (`at_bottom`, `wants_older`, `show_new_activity`) from it. All heights
+/// are points; the state keeps them in the list's exact 1/64pt units, so
+/// position checks never drift.
+pub struct State {
+    list: ui.VList
+    /// Every row's height, oldest first: the mirror the virtual list is
+    /// rebuilt from when its capacity runs out or the viewport changes
+    /// (the list's view height is fixed at construction and its slots are
+    /// finite; rebuilding is how both limits are absorbed invisibly).
+    heights: Vec<f32>
+    total_u: i64
+    view_h: f32
+    /// Rows that arrived while the user was scrolled up. Cleared by
+    /// reaching the bottom, by hand or by the jump.
+    unseen: u64
+}
+
+/// An empty history state for a viewport `view_h` points tall. The first
+/// content appended to it lands at the bottom: opening a chat starts at
+/// the newest message.
+pub fn State.new(view_h: f32) -> State {
+    let vh = if std.f32.is_finite(view_h) && view_h > 0.0 { view_h } else { 0.0 }
+    State {
+        list: ui.VList.from(512u64, 256u64, [], [], vh, vh),
+        heights: [],
+        total_u: 0,
+        view_h: vh,
+        unseen: 0,
+    }
+}
+
+/// Rebuild the virtual list from the height mirror at the current viewport
+/// height, restoring the scroll offset `off_u` (clamped to the content).
+fn rebuild(mut s: State, off_u: i64) {
+    let n = s.heights.len()
+    let units: Vec<i64> = []
+    for i in 0..n {
+        units.push(ui.engine.height_units(s.heights[i]))
+    }
+    let heads: Vec<bool> = Vec.filled(n, false)
+    s.list = ui.VList.from(2u64 * n + 64u64, n, units, heads, s.view_h, s.view_h)
+    let _ = s.list.scroll_to(off_u)
+}
+
+/// How many rows the history holds.
+pub fn State.count(s: State) -> u64 {
+    s.heights.len()
+}
+
+/// The scroll offset in points: how far the content has moved up.
+pub fn State.offset(s: State) -> f32 {
+    ui.engine.points(s.list.offset())
+}
+
+/// Whether the view sits at the bottom: the latest row is on screen and
+/// new arrivals will follow it. Always true while the content is shorter
+/// than the viewport.
+pub fn State.at_bottom(s: State) -> bool {
+    let max_off = s.total_u - ui.engine.height_units(s.view_h)
+    max_off <= 0 || s.list.offset() >= max_off
+}
+
+/// Whether the view is within one viewport of the top — the caller's cue
+/// to fetch the next older page by cursor (section 11) and `prepend` it.
+/// The caller also checks its own cursor: no cursor, no fetch, and this
+/// stays a positional fact only.
+pub fn State.wants_older(s: State) -> bool {
+    s.count() > 0u64 && s.list.offset() <= ui.engine.height_units(s.view_h)
+}
+
+/// Whether the "New activity" button shows: new rows arrived while the
+/// user is scrolled up, and the user has not since reached the bottom.
+pub fn State.show_new_activity(s: State) -> bool {
+    s.unseen > 0u64 && !s.at_bottom()
+}
+
+/// The window to realize this frame, for the draw and for callers that
+/// inspect it.
+pub fn State.shown(s: State) -> ui.ListAt {
+    s.list.shown()
+}
+
+/// Append rows at the bottom (a freshly accepted message, streaming
+/// growth, the newest page merging in). While the user is at the bottom —
+/// and for the very first content — the view follows to the new bottom;
+/// while the user is scrolled up the view does not move and the arrivals
+/// count toward the "New activity" button. Streaming growth of the last
+/// row is the caller's `State.grow_last`, not an append.
+pub fn State.append(mut s: State, hs: Vec<f32>) {
+    if hs.is_empty() { return }
+    let pin = s.heights.is_empty() || s.at_bottom()
+    let off = s.list.offset()
+    for i in 0..hs.len() {
+        s.heights.push(hs[i])
+        s.total_u += ui.engine.height_units(hs[i])
+    }
+    let ok = true
+    for i in 0..hs.len() {
+        if ok && !s.list.push(hs[i], false) { ok = false }
+    }
+    if !ok { rebuild(mut s, off) }
+    if pin { s.jump_to_latest() } else { s.unseen += hs.len() }
+}
+
+/// Prepend one older page at the top (section 11: pages arrive newest
+/// last within the page, so `hs` is oldest first, matching the rows the
+/// caller will draw above the current first row). What is on screen does
+/// not move: the anchor row keeps its place and the offset grows by
+/// exactly the prepended height. Prepending into an empty state is just
+/// a load, not a page: the offset stays at the top.
+pub fn State.prepend(mut s: State, hs: Vec<f32>) {
+    if hs.is_empty() { return }
+    let added_u: i64 = 0
+    for i in 0..hs.len() {
+        added_u += ui.engine.height_units(hs[i])
+    }
+    let off_after = if s.heights.is_empty() { 0 } else { s.list.offset() + added_u }
+    let old = std.mem.replace(mut s.heights, Vec.new<f32>())
+    for i in 0..hs.len() {
+        s.heights.push(hs[i])
+    }
+    for i in 0..old.len() {
+        s.heights.push(old[i])
+    }
+    s.total_u += added_u
+    let ok = true
+    let n = hs.len()
+    for i in 0..n {
+        if ok && !s.list.prepend(hs[n - 1u64 - i], false) { ok = false }
+    }
+    if ok {
+        // The anchor already carried the offset to off_after; setting it
+        // again states the invariant rather than trusting it.
+        let _ = s.list.scroll_to(off_after)
+    } else {
+        rebuild(mut s, off_after)
+    }
+}
+
+/// Change the last row's height (a streaming reply growing in place, an
+/// activity summary expanding). Growth above the anchor would move the
+/// screen, but the last row is never above it; while pinned, the view
+/// follows the growth to the bottom, and while scrolled up the offset is
+/// untouched and the growth does not count as new activity — it is the
+/// same row, still arriving, and yanking or badging for it would break
+/// section 25's "streaming never moves the view" from the other side.
+pub fn State.grow_last(mut s: State, h: f32) {
+    let n = s.heights.len()
+    if n == 0u64 { return }
+    let pin = s.at_bottom()
+    let last = n - 1u64
+    s.total_u += ui.engine.height_units(h) - ui.engine.height_units(s.heights[last])
+    s.heights[last] = h
+    let _ = s.list.resize(last, h)
+    if pin { s.jump_to_latest() }
+}
+
+/// Apply one wheel or pan delta (`dy > 0` scrolls toward the newest).
+/// Returns whether the view moved. Landing on the bottom by hand clears
+/// the unseen count, so the "New activity" button goes away.
+pub fn State.scroll_by(mut s: State, dy: f32) -> bool {
+    let moved = s.list.scroll_by(dy)
+    if s.at_bottom() { s.unseen = 0u64 }
+    moved
+}
+
+/// Jump to the newest row — the "New activity" button's whole job, and
+/// the only programmatic jump the component offers.
+pub fn State.jump_to_latest(mut s: State) {
+    let _ = s.list.scroll_to(ui.engine.I64_MAX)
+    s.unseen = 0u64
+}
+
+/// Tell the state its viewport is now `view_h` points tall (the caller's
+/// layout changed: a resize, the composer growing). A pinned view stays
+/// pinned; any other view keeps its offset, clamped to the content.
+pub fn State.resize_view(mut s: State, view_h: f32) {
+    if !std.f32.is_finite(view_h) || view_h <= 0.0 || view_h == s.view_h { return }
+    let pin = s.at_bottom()
+    let off = s.list.offset()
+    s.view_h = view_h
+    rebuild(mut s, off)
+    if pin { s.jump_to_latest() }
+}
+
+/// Draw one plain text row of a kind at window index `ix`: real text at
+/// the kind's step and colour, filling the list's width and wrapping, with
+/// the token gap as padding under the text — so the row's natural height
+/// is its lines plus the gap, the same number `text_row_h` gives the
+/// caller to hand `State`. Custom rows (an activity summary, a row with
+/// an action) are the caller's own subtrees drawn at the same indices,
+/// at the heights they declared; this helper covers the kinds that are
+/// only words.
+pub fn text_row<Msg>(mut v: ui.View<Msg>, t: oxide.theme.Theme, kind: Kind, ix: u64, text: str) {
+    let p = row_paint(t, kind)
+    let st = v.style(ui.Style {
+        color: .Some(p.fg),
+        font: p.font,
+        pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: resolve(t).gap },
+        clip_children: true,
+    })
+    v.item_styled(ix, text, st)
+}
+
+/// Draw the history: the realized window of rows (drawn by `rows` with
+/// the window's `first..end` indices, oldest first), the "New activity"
+/// button over the bottom while `State.show_new_activity` holds, and the
+/// wheel/pan interception that reports deltas as `on_scroll(dy)` messages.
+/// `on_jump` is the message the button delivers; the caller's update
+/// answers it with `State.jump_to_latest`. The caller draws each row by
+/// calling a named row function from inside the rows closure (a per-row
+/// closure literal nested in the loop is refused by the checker, as in
+/// oxide.list).
+pub fn draw<Msg>(
+    mut v: ui.View<Msg>,
+    t: oxide.theme.Theme,
+    key: str,
+    s: State,
+    on_scroll: |f32| -> Msg,
+    move on_jump: Msg,
+    rows: |mut ui.View<Msg>, u64, u64| -> (),
+) {
+    let at = s.shown()
+    let first = at.first
+    let end = at.end
+    let show = s.show_new_activity()
+    // The child keys are built from one clone of `key`: a closure may not
+    // capture a value that is also passed as a direct argument of the
+    // same call, and `key` itself goes to the root stack below.
+    let base = key.clone()
+    let list_key = std.text.concat(base, "_list")
+    let bar_key = std.text.concat(base, "_newbar")
+    let new_key = std.text.concat(base, "_new")
+    v.stack(key, ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.list(list_key, ui.Box { w: .Fill, h: .Fill }, at) { mut v =>
+            rows(mut v, first, end)
+        }
+        if show {
+            v.col(bar_key, ui.Box {
+                w: .Fill,
+                h: .Fill,
+                align: .Center,
+                justify: .End,
+                pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: t.space_lg },
+            }) { mut v =>
+                oxide.button.button(mut v, t, new_key, "New activity", .None, .Primary, true, on_jump)
+            }
+        }
+    }
+    v.on_input(|move ev| {
+        match ev.kind {
+            .Wheel { dy, .. } => .Send(on_scroll(dy)),
+            _ => .Pass,
+        }
+    })
+}

@@ -47,6 +47,7 @@ pub enum HostEffect {
     SetImeCursor(ui.ImeCursor)
     ClearImeCursor
     Bell
+    Announce(str)
     SetCursor(ui.PointerCursor)
     SetAppearance(Appearance)
     RequestTick
@@ -69,6 +70,7 @@ pub struct Host {
     pub quit: bool = false
     priv paste_pending: bool = false
     priv paste_sampled: bool = false
+    priv announce_queue: Vec<str> = []
     priv events: Vec<Event> = []
     priv title_dirty: bool = false
     priv clipboard_dirty: bool = false
@@ -146,6 +148,22 @@ pub fn Host.set_clipboard(mut h: Host, text: str) {
     h.paste_sampled = true
 }
 
+/// Queue a spoken announcement for the host's screen reader. Delivery is polite: it does
+/// not interrupt current speech. Announcements queue in order until a native host drains
+/// them in `sync_native`; the test harness reads them through `take_announcements`.
+pub fn Host.announce(mut h: Host, text: str) {
+    h.announce_queue.push(text.clone())
+}
+
+/// True when announcements queued by update have not been delivered to a native host yet.
+pub fn Host.announcements_pending(h: Host) -> bool { !h.announce_queue.is_empty() }
+
+/// Consume the queued announcements, in the order they were queued, for delivery
+/// to the native host's screen reader.
+pub fn Host.take_announcements(mut h: Host) -> Vec<str> {
+    std.mem.replace(mut h.announce_queue, Vec.new<str>())
+}
+
 fn Host.apply(mut h: Host, move eff: HostEffect) {
     match move eff {
         .Quit => h.quit()
@@ -155,6 +173,7 @@ fn Host.apply(mut h: Host, move eff: HostEffect) {
         .SetImeCursor(cursor) => h.set_ime_cursor(cursor)
         .ClearImeCursor => h.clear_ime_cursor()
         .Bell => h.bell()
+        .Announce(text) => h.announce(text)
         .SetCursor(cursor) => h.set_cursor(cursor)
         .SetAppearance(a) => h.set_appearance(a)
         .RequestTick => h.request_tick()
@@ -185,6 +204,9 @@ pub fn Cmds.set_title<Msg>(mut c: Cmds<Msg>, title: str) { c.host.push(HostEffec
 pub fn Cmds.set_ime_cursor<Msg>(mut c: Cmds<Msg>, cursor: ui.ImeCursor) { c.host.push(HostEffect.SetImeCursor(cursor)) }
 pub fn Cmds.clear_ime_cursor<Msg>(mut c: Cmds<Msg>) { c.host.push(HostEffect.ClearImeCursor) }
 pub fn Cmds.bell<Msg>(mut c: Cmds<Msg>) { c.host.push(HostEffect.Bell) }
+/// Queue a spoken announcement for the host's screen reader, delivered politely (it does
+/// not interrupt current speech). For completed actions announced in words, e.g. a delete.
+pub fn Cmds.announce<Msg>(mut c: Cmds<Msg>, text: str) { c.host.push(HostEffect.Announce(text.clone())) }
 pub fn Cmds.set_cursor<Msg>(mut c: Cmds<Msg>, cursor: ui.PointerCursor) { c.host.push(HostEffect.SetCursor(cursor)) }
 pub fn Cmds.set_appearance<Msg>(mut c: Cmds<Msg>, appearance: Appearance) { c.host.push(HostEffect.SetAppearance(appearance)) }
 pub fn Cmds.request_tick<Msg>(mut c: Cmds<Msg>) { c.host.push(HostEffect.RequestTick) }
@@ -336,6 +358,12 @@ fn Host.sync_native(mut h: Host, mut sh: ui.Window) needs { ui.WindowHost } {
     if h.cursor_dirty {
         let _ = sh.set_cursor(h.cursor)
         h.cursor_dirty = false
+    }
+    if !h.announce_queue.is_empty() {
+        let pending = std.mem.replace(mut h.announce_queue, Vec.new<str>())
+        for text in move pending {
+            let _ = sh.a11y_announce(text, true)
+        }
     }
 }
 

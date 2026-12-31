@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Tests for oxide.list: pure token-resolution invariants first, then oxide.test
+/// harness tests over two tiny apps — one drawing ten plain rows through the
+/// list's row slot, one drawing the empty state — covering order, spacing,
+/// wheel scrolling, and the empty state's line and button.
+namespace oxide.list
+
+// ---- Pure resolution tests (no rendering) ----
+
+test "list paint comes from the spacing steps and the muted body step, in both appearances" {
+    for t in [oxide.theme.Theme.dark(), oxide.theme.Theme.light()] {
+        let p = resolve(t)
+        // The separator is spacing: the small step, and nothing else.
+        assert p.gap == t.space_sm
+        assert p.empty_fg == t.muted_text
+        assert p.empty_font.size_pt == t.body.size_pt
+        assert p.empty_text_h == t.body.size_pt * t.body.line_height
+        assert p.empty_gap == t.space_lg
+    }
+}
+
+// ---- Harness tests (oxide.test) ----
+
+@derive(Copy, Eq, Show)
+enum TestMsg {
+    Hire
+}
+
+fn row_key(i: u64) -> str {
+    let s = std.text.with_capacity(12u64)
+    s.push("row_")
+    std.text.push_u64(mut s, i)
+    s
+}
+
+/// One plain row: a 48pt row holding its label as real text. Rows are drawn by
+/// a named function called from the rows closure: Blood's checker refuses a
+/// per-row closure literal nested inside the loop inside the rows closure,
+/// and a named row function is the shape real callers use anyway (the agent
+/// row will be one).
+fn draw_row<Msg>(mut v: ui.View<Msg>, t: oxide.theme.Theme, i: u64) {
+    let rk = row_key(i)
+    v.row(rk, ui.Box { w: .Fill, h: .Fixed { pt: 48.0 }, align: .Center }) { mut v =>
+        let st = v.style(ui.Style { color: .Some(t.text), font: t.font(t.body) })
+        let lk = std.text.with_capacity(16u64)
+        lk.push("label_")
+        std.text.push_u64(mut lk, i)
+        let label = std.text.with_capacity(8u64)
+        label.push("Row ")
+        std.text.push_u64(mut label, i)
+        v.text_box(lk, label, .Hug, .Fixed { pt: t.body.size_pt * t.body.line_height }, st)
+    }
+}
+
+@derive(Copy, Eq, Show)
+struct RowsApp {
+    unused: u64 = 0u64
+}
+
+impl oxide.app.App<TestMsg> for RowsApp {
+    fn draw(s: RowsApp, mut v: ui.View<TestMsg>) {
+        let _ = s
+        let t = oxide.theme.Theme.dark()
+        let root_st = v.style(ui.Style { bg: .Some(t.surface) })
+        v.col("list_app", ui.Box { style: root_st, w: .Fill, h: .Fill }) { mut v =>
+            list(mut v, t, "agents") { mut v =>
+                for i in 0..10u64 {
+                    draw_row(mut v, t, i)
+                }
+            }
+        }
+    }
+
+    fn on_event(mut s: RowsApp, ev: oxide.app.Event, mut host: oxide.app.Host) {
+        let _ = s
+        let _ = ev
+        let _ = host
+    }
+
+    fn update(mut s: RowsApp, msg: TestMsg, mut cmds: oxide.app.Cmds<TestMsg>) {
+        let _ = s
+        let _ = msg
+        let _ = cmds
+    }
+}
+
+@derive(Copy, Eq, Show)
+struct EmptyApp {
+    hires: u64 = 0u64
+}
+
+impl oxide.app.App<TestMsg> for EmptyApp {
+    fn draw(s: EmptyApp, mut v: ui.View<TestMsg>) {
+        let _ = s
+        let t = oxide.theme.Theme.dark()
+        let root_st = v.style(ui.Style { bg: .Some(t.surface) })
+        v.col("empty_app", ui.Box { style: root_st, w: .Fill, h: .Fill }) { mut v =>
+            empty(mut v, t, "agents", "No agents yet", "Hire an agent", .Primary, TestMsg.Hire)
+        }
+    }
+
+    fn on_event(mut s: EmptyApp, ev: oxide.app.Event, mut host: oxide.app.Host) {
+        let _ = s
+        let _ = ev
+        let _ = host
+    }
+
+    fn update(mut s: EmptyApp, msg: TestMsg, mut cmds: oxide.app.Cmds<TestMsg>) {
+        let _ = cmds
+        match msg {
+            .Hire => s.hires += 1u64
+        }
+    }
+}
+
+fn boot_rows() -> (oxide.app.Runtime<RowsApp, TestMsg>, oxide.test.Harness<TestMsg>) {
+    let rt: oxide.app.Runtime<RowsApp, TestMsg> = oxide.app.Runtime.new(RowsApp {}, 360.0, 480.0)
+    let harness = oxide.test.Harness.new<TestMsg>(512u64, 360.0, 480.0)
+    (move rt, move harness)
+}
+
+fn boot_empty() -> (oxide.app.Runtime<EmptyApp, TestMsg>, oxide.test.Harness<TestMsg>) {
+    let rt: oxide.app.Runtime<EmptyApp, TestMsg> = oxide.app.Runtime.new(EmptyApp {}, 360.0, 480.0)
+    let harness = oxide.test.Harness.new<TestMsg>(512u64, 360.0, 480.0)
+    (move rt, move harness)
+}
+
+fn rows_root() -> ui.Id { ui.Id.root().child("list_app").child("agents") }
+
+test "rows render in the given order separated by the token gap and nothing else" {
+    let (rt, h) = boot_rows()
+    let _ = h.step(mut rt)
+    let t = oxide.theme.Theme.dark()
+    let p = resolve(t)
+    let root = rows_root()
+    let r0 = h.expect_rect(root.child(row_key(0u64)))
+    let r1 = h.expect_rect(root.child(row_key(1u64)))
+    let r2 = h.expect_rect(root.child(row_key(2u64)))
+    // Order is the caller's draw order, top to bottom, and the distance between
+    // one row's top and the next is exactly the row height plus the token gap:
+    // spacing is the separator, with no element and no extra space between.
+    assert r0.y < r1.y && r1.y < r2.y
+    assert r1.y - r0.y == 48.0 + p.gap
+    assert r2.y - r1.y == 48.0 + p.gap
+    // The empty state is not drawn while rows exist.
+    assert !h.has(root.child("agents_line"))
+}
+
+test "wheel input scrolls the list and the offset survives a redraw" {
+    let (rt, h) = boot_rows()
+    let _ = h.step(mut rt)
+    let root = rows_root()
+    let first_before = h.expect_rect(root.child(row_key(0u64)))
+    let last_before = h.expect_rect(root.child(row_key(9u64)))
+    // Ten 48pt rows plus gaps are 552pt of content in a 480pt viewport, so the
+    // last row starts below the fold.
+    assert last_before.y + last_before.h > 480.0
+    let _ = h.wheel(mut rt, 180.0, 240.0, 120.0)
+    let first_after = h.expect_rect(root.child(row_key(0u64)))
+    let last_after = h.expect_rect(root.child(row_key(9u64)))
+    // The content moved up: the first row is above where it started and the
+    // last row is now inside the viewport. The wheel asked for 120pt but the
+    // list holds only 72pt of overflow (552 of content in 480), and the
+    // engine clamps the offset at the end of the content.
+    assert first_after.y == first_before.y - 72.0
+    assert last_after.y + last_after.h == 480.0
+    // The engine owns the offset: another frame with no input keeps it.
+    let _ = h.step(mut rt)
+    let first_again = h.expect_rect(root.child(row_key(0u64)))
+    assert first_again.y == first_after.y
+}
+
+test "the empty state shows its one line and its button, and the button delivers the caller's message" {
+    let (rt, h) = boot_empty()
+    let _ = h.step(mut rt)
+    let root = ui.Id.root().child("empty_app").child("agents")
+    assert h.has(root.child("agents_line"))
+    let action = root.child("agents_action")
+    assert h.has(action)
+    assert h.has(action.child("agents_action_label"))
+    // No rows are drawn while the empty state shows.
+    assert !h.has(root.child(row_key(0u64)))
+    // The button meets the kit's 48dp floor.
+    let t = oxide.theme.Theme.dark()
+    assert h.expect_rect(action).h == t.min_target
+    let r = h.expect_rect(action)
+    let _ = h.down(mut rt, r.x + r.w / 2.0, r.y + r.h / 2.0)
+    let _ = h.up(mut rt, r.x + r.w / 2.0, r.y + r.h / 2.0)
+    assert rt.state.hires == 1u64
+}

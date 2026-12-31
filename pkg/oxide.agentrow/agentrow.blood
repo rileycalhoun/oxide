@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Oxide kit Agent row (oxide.agentrow): the home list's row for one agent
+/// (sections 24 and 34). One row is one press target carrying everything the
+/// list shows for an agent: the name at the body step (weight 400, or 500
+/// while unread, so the weight change is itself a signal beside the dot and
+/// the status word), the status as a plain word, one line of the latest
+/// message or activity, a short relative time, and the two signals as
+/// trailing items in their fixed order — the unsent count chip, then the
+/// unread dot (oxide.badge). Needs-you replaces the status word in its place
+/// with the settled words "Needs you"; a failed start keeps its own words
+/// ("Failed to start", supplied by the caller) in the error colour, even
+/// though it also counts as needs-you for ordering, which is the caller's
+/// business, not the row's. The status word is the words beside the dot and
+/// the count is real text, so no signal ever carries meaning by colour or
+/// shape alone. All paint and geometry come from `oxide.theme` tokens.
+///
+/// State split: the component owns presentation only. The caller owns the
+/// per-agent data (it arrives from `GET /agents`, section 11: preview,
+/// last-activity time, and the separate unread and needs-you signals) and
+/// formats the relative time and the status wording itself, from the six
+/// statuses section 24 settles. The caller also owns ordering: needs-you
+/// agents first, then most recent activity, and rows never move while on
+/// screen (oxide.list's static order).
+///
+/// Large text: at the largest system text size the preview wraps to two
+/// lines and the time moves under the name (section 34). Blood v0.0.22's
+/// shared ui exposes no system text-scale to components — `ui.Font.scale`
+/// is the theme's own 1.0 and hosts own scale delivery — so the component
+/// cannot detect that size itself and does not pretend to: the caller,
+/// which talks to the host, passes `large_text` on the row. In large mode
+/// the time sits under the name, the status word gets its own line, and the
+/// preview box is two lines tall instead of one.
+///
+/// The preview cut: section 24 settles the preview is "cut with an
+/// ellipsis". Blood v0.0.22's text box has no ellipsis mode, and the
+/// component cannot compute a fitting prefix itself (it never learns its
+/// own laid-out width during draw), so the preview is drawn in a
+/// fixed-height, clipped box and is cut at the row's edge without the "…"
+/// glyph. The cut itself — one line, or two in large mode — is what this
+/// component guarantees; the glyph waits on an engine ellipsis mode.
+///
+/// Screen readers: the row is one press target, and Blood v0.0.22's engine
+/// makes a clickable container a single accessibility node whose name it
+/// derives from the row's visible text in draw order, so the row reads as
+/// one item holding its words (name, time, status or needs-you word,
+/// preview, and the count as a number). Two parts of section 34's settled
+/// reading (name, status, signals, preview) cannot be dictated in this
+/// version: the time is part of the derived name although the settled
+/// reading omits it, and the dot contributes no word of its own although
+/// the settled reading names unread — the shared ui has no label setter
+/// for a container (`View.describe` sets a node's value, not its name), so
+/// there is no honest way to supply the exact sequence. What is guaranteed
+/// here is the one-item grouping itself and that every signal also exists
+/// as words or real text inside the row.
+///
+/// Motion: the component declares no animation of its own. Section 24's
+/// waking pulse is therefore not drawn; the word "Waking" carries the
+/// meaning alone, which is exactly what section 34 settles for
+/// reduced-motion hosts.
+///
+/// Element ids, relative to the id the caller's `key` resolves to: the head
+/// line is `"<key>_head"`, the name `"<key>_name"`, the time `"<key>_time"`,
+/// the status word `"<key>_status"`, the preview `"<key>_preview"`, the
+/// unsent chip `"<key>_count"` (its number is `"<key>_count_count"`), and
+/// the unread dot `"<key>_dot"`. The second line's container is
+/// `"<key>_sub"` in the default arrangement and `"<key>_tail"` in large
+/// mode (where the time and status are direct children of the row).
+namespace oxide.agentrow
+
+/// The words that replace the status word while a run waits on the user:
+/// settled by section 34, the same words the run-finished push uses, so
+/// they match everywhere.
+pub const NEEDS_YOU_WORD: str = "Needs you"
+
+/// One agent's row data, mirroring what `GET /agents` carries (section 11).
+/// The caller formats `status` from the six settled statuses and `time` as
+/// a short relative string ("2h", "Tue"); the component applies the visual
+/// rules. `failed` marks the failed-to-start status, whose words stay in
+/// place (in the error colour) even when `needs_you` is also set.
+/// `large_text` is the caller's word that the largest system text size is
+/// in effect; see the header for why the component cannot detect it.
+pub struct Row {
+    pub name: str
+    pub status: str
+    pub preview: str
+    pub time: str
+    pub unsent: u64
+    pub unread: bool
+    pub needs_you: bool
+    pub failed: bool
+    pub large_text: bool
+}
+
+/// Paint, geometry, and resolved wording for one row, from theme tokens and
+/// the row's signals. Kept as plain data so tests can assert the token
+/// mapping and the signal rules without rendering a frame.
+pub struct Paint {
+    pub name_font: ui.Font
+    pub name_fg: ui.Color
+    pub name_h: f32
+    /// The word the status slot actually shows, after the needs-you and
+    /// failed rules have been applied to the caller's status word.
+    pub status_text: str
+    pub status_font: ui.Font
+    pub status_fg: ui.Color
+    pub status_h: f32
+    pub preview_font: ui.Font
+    pub preview_fg: ui.Color
+    pub preview_h: f32
+    pub time_font: ui.Font
+    pub time_fg: ui.Color
+    pub time_h: f32
+    /// True in large mode: the time moves under the name and the preview
+    /// box is two lines tall.
+    pub time_under_name: bool
+    pub show_count: bool
+    pub show_dot: bool
+    pub hover_bg: ui.Color
+    pub pressed_bg: ui.Color
+    pub pad_x: f32
+    pub pad_y: f32
+    pub line_gap: f32
+    pub item_gap: f32
+    pub min_h: f32
+}
+
+/// Resolve a row's paint and wording from `t`'s tokens and the row's
+/// signals: the name at the body step, medium weight while unread; the
+/// preview and time one step smaller (the secondary step) and muted; the
+/// status word at the secondary step, muted, replaced by "Needs you" in
+/// the full text colour while the row needs the user, or kept in the error
+/// colour for a failed start, which outranks the replacement. The trailing
+/// signals show exactly when they exist: a count only while messages wait
+/// unsent, a dot only while unread. Press feedback uses oxide.button's
+/// Secondary factors over the surface colour, so a row feels like the
+/// kit's buttons.
+pub fn resolve(t: oxide.theme.Theme, r: Row) -> Paint {
+    let name_font = t.font(t.body)
+    if r.unread {
+        name_font.face = ui.FACE_MEDIUM
+    }
+    // The chosen word is cloned into the paint: a `str` borrowed from the
+    // read-borrowed row cannot move into the returned struct.
+    let status_text = if r.failed { r.status.clone() } else if r.needs_you { NEEDS_YOU_WORD } else { r.status.clone() }
+    let status_fg = if r.failed { t.error } else if r.needs_you { t.text } else { t.muted_text }
+    let line_h = t.secondary.size_pt * t.secondary.line_height
+    Paint {
+        name_font,
+        name_fg: t.text,
+        name_h: t.body.size_pt * t.body.line_height,
+        status_text,
+        status_font: t.font(t.secondary),
+        status_fg,
+        status_h: line_h,
+        preview_font: t.font(t.secondary),
+        preview_fg: t.muted_text,
+        preview_h: if r.large_text { 2.0 * line_h } else { line_h },
+        time_font: t.font(t.secondary),
+        time_fg: t.muted_text,
+        time_h: line_h,
+        time_under_name: r.large_text,
+        show_count: r.unsent > 0u64,
+        show_dot: r.unread,
+        hover_bg: ui.Color.mix_srgb(t.surface, t.text, 0.08),
+        pressed_bg: ui.Color.mix_srgb(t.surface, t.text, 0.16),
+        pad_x: t.space_lg,
+        pad_y: t.space_sm,
+        line_gap: t.space_xs,
+        item_gap: t.space_sm,
+        min_h: t.min_target,
+    }
+}
+
+/// The name element: body step, clipped to one line at the row's edge.
+fn name_el<Msg>(mut v: ui.View<Msg>, key: str, name: str, p: Paint) {
+    let st = v.style(ui.Style { color: .Some(p.name_fg), font: p.name_font, clip_children: true })
+    let nk = std.text.concat(key, "_name")
+    v.text_box(nk, name, .Fill, .Fixed { pt: p.name_h }, st)
+}
+
+/// The time element: the caller's short relative string, one step down.
+fn time_el<Msg>(mut v: ui.View<Msg>, key: str, time: str, p: Paint) {
+    let st = v.style(ui.Style { color: .Some(p.time_fg), font: p.time_font, clip_children: true })
+    let tk = std.text.concat(key, "_time")
+    v.text_box(tk, time, .Hug, .Fixed { pt: p.time_h }, st)
+}
+
+/// The status element: the resolved word for the slot (the caller's status
+/// word, "Needs you", or the failed start's own words in the error colour).
+fn status_el<Msg>(mut v: ui.View<Msg>, key: str, p: Paint) {
+    let st = v.style(ui.Style { color: .Some(p.status_fg), font: p.status_font, clip_children: true })
+    let sk = std.text.concat(key, "_status")
+    v.text_box(sk, p.status_text, .Hug, .Fixed { pt: p.status_h }, st)
+}
+
+/// Draw one agent row: the whole row is the single press target and
+/// delivers `msg` once per press, wherever the press lands. Draw this by
+/// calling it as a named function from oxide.list's rows closure, under a
+/// key the caller keeps stable per agent (the list's scroll offset and the
+/// row's identity both ride on keys).
+pub fn row<Msg>(mut v: ui.View<Msg>, t: oxide.theme.Theme, key: str, r: Row, move msg: Msg) {
+    let p = resolve(t, r)
+    let st = v.style(ui.Style {
+        hover_bg: .Some(p.hover_bg),
+        pressed_bg: .Some(p.pressed_bg),
+        pad: ui.Insets { left: p.pad_x, top: p.pad_y, right: p.pad_x, bottom: p.pad_y },
+        clip_children: true,
+    })
+    // The layout closure works from a clone of `key`: a closure may not capture a
+    // value that is also passed as a direct argument of the same call.
+    let inner_key = key.clone()
+    v.col(key, ui.Box { style: st, w: .Fill, h: .Hug, min_h: p.min_h, gap: p.line_gap }) { mut v =>
+        let head_key = std.text.concat(inner_key, "_head")
+        v.row(head_key, ui.Box { w: .Fill, h: .Hug, align: .Center, gap: p.item_gap }) { mut v =>
+            name_el(mut v, inner_key, r.name, p)
+            if !p.time_under_name {
+                time_el(mut v, inner_key, r.time, p)
+            }
+        }
+        if p.time_under_name {
+            time_el(mut v, inner_key, r.time, p)
+            status_el(mut v, inner_key, p)
+            let tail_key = std.text.concat(inner_key, "_tail")
+            v.row(tail_key, ui.Box { w: .Fill, h: .Hug, align: .Start, gap: p.item_gap }) { mut v =>
+                preview_el(mut v, inner_key, r.preview, p)
+                draw_signals(mut v, t, inner_key, r, p)
+            }
+        } else {
+            let sub_key = std.text.concat(inner_key, "_sub")
+            v.row(sub_key, ui.Box { w: .Fill, h: .Hug, align: .Center, gap: p.item_gap }) { mut v =>
+                status_el(mut v, inner_key, p)
+                preview_el(mut v, inner_key, r.preview, p)
+                draw_signals(mut v, t, inner_key, r, p)
+            }
+        }
+    }
+    v.on_click(move msg)
+}
+
+/// The preview element: one line of the latest message or activity at the
+/// secondary step, in a fixed-height clipped box (two lines in large
+/// mode), so it is cut at the row's edge; see the header on the ellipsis.
+fn preview_el<Msg>(mut v: ui.View<Msg>, key: str, preview: str, p: Paint) {
+    let st = v.style(ui.Style { color: .Some(p.preview_fg), font: p.preview_font, clip_children: true })
+    let pk = std.text.concat(key, "_preview")
+    v.text_box(pk, preview, .Fill, .Fixed { pt: p.preview_h }, st)
+}
+
+/// The trailing signals with the row's own values, in their fixed order:
+/// the unsent count chip (only while messages wait), then the unread dot
+/// (only while unread).
+fn draw_signals<Msg>(mut v: ui.View<Msg>, t: oxide.theme.Theme, key: str, r: Row, p: Paint) {
+    if p.show_count {
+        let ck = std.text.concat(key, "_count")
+        oxide.badge.count(mut v, t, ck, r.unsent)
+    }
+    if p.show_dot {
+        let dk = std.text.concat(key, "_dot")
+        oxide.badge.dot(mut v, t, dk)
+    }
+}

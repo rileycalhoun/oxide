@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Oxide kit Badge and count (oxide.badge): the two small signal shapes of the agent
+/// list (sections 24 and 34). A count chip carries a number as real text — the unsent
+/// count that sits in the agent row when messages wait in the outbox — and a dot marks
+/// unread. Neither is ever the only carrier of meaning: the badge draws only the chip
+/// or the dot, and the words it travels with (the status word beside the dot, the row
+/// wording beside the count) are the caller's neighbouring elements, so this component
+/// deliberately has no label parameter and no accessible name of its own. Both shapes
+/// are non-interactive: they attach no press handler and block no input, so a press
+/// aimed at the row or button beneath or beside them is never intercepted. All paint
+/// comes from `oxide.theme` tokens: the accent fill with its on-accent ink (the theme's
+/// one signal colour; the error roles stay reserved for failures), the caption step
+/// for the count text, and the small radius. The count renders the number exactly as
+/// given: sections 24 and 34 settle no cap or maximum, so none is invented here. The
+/// caller decides when a badge exists at all (a count only when messages wait, a dot
+/// only while unread); the component draws what it is given, including a zero count.
+/// The component declares no animation, so reduced-motion hosts lose nothing.
+namespace oxide.badge
+
+/// Paint and geometry for the count chip, resolved from theme tokens. Kept as plain
+/// data so tests can assert the token mapping without rendering a frame.
+@derive(Copy)
+pub struct Paint {
+    pub bg: ui.Color
+    pub fg: ui.Color
+    pub radius: f32
+    pub height: f32
+    pub font: ui.Font
+    pub text_h: f32
+}
+
+/// Paint and geometry for the unread dot, resolved from theme tokens.
+@derive(Copy)
+pub struct DotPaint {
+    pub fill: ui.Color
+    pub size: f32
+    pub radius: f32
+}
+
+/// Resolve the count chip's paint from `t`'s tokens: accent fill, on-accent ink, the
+/// caption step centred, the small radius, and a height of one caption line plus one
+/// extra-small spacing step of padding above and below.
+pub fn resolve_count(t: oxide.theme.Theme) -> Paint {
+    let step = t.caption
+    let font = t.font(step)
+    font.align = ui.TextAlign.Center
+    let text_h = step.size_pt * step.line_height
+    Paint {
+        bg: t.accent,
+        fg: t.on_accent,
+        radius: t.radius_sm,
+        height: text_h + 2.0 * t.space_xs,
+        font,
+        text_h,
+    }
+}
+
+/// Resolve the unread dot's paint from `t`'s tokens: accent fill, one medium spacing
+/// step across, and a radius of half the size — a dot is a circle, so the full radius
+/// is the shape itself.
+pub fn resolve_dot(t: oxide.theme.Theme) -> DotPaint {
+    let size = t.space_md
+    DotPaint { fill: t.accent, size, radius: size / 2.0 }
+}
+
+/// The count as text, exactly as given: sections 24 and 34 settle no cap, so a large
+/// count renders in full rather than as a capped "99+" form nobody settled.
+pub fn count_text(n: u64) -> str {
+    std.text.show(n)
+}
+
+/// Draw the count chip. `key` names the chip element; the number element is
+/// `"<key>_count"`. The number is real text in the caption step. No press handler is
+/// attached: the chip is a signal, not a target.
+pub fn count<Msg>(mut v: ui.View<Msg>, t: oxide.theme.Theme, key: str, n: u64) {
+    let p = resolve_count(t)
+    let st = v.style(ui.Style {
+        bg: .Some(p.bg),
+        radius: p.radius,
+        pad: ui.Insets { left: t.space_sm, top: 0.0, right: t.space_sm, bottom: 0.0 },
+        clip_children: true,
+    })
+    v.row(key, ui.Box {
+        style: st,
+        w: .Hug,
+        h: .Fixed { pt: p.height },
+        align: .Center,
+        justify: .Center,
+    }) { mut v =>
+        let ts = v.style(ui.Style { color: .Some(p.fg), font: p.font, clip_children: true })
+        let nk = std.text.concat(key, "_count")
+        v.text_box(nk, count_text(n), .Hug, .Fixed { pt: p.text_h }, ts)
+    }
+}
+
+/// Draw the unread dot. `key` names the dot element. No press handler is attached and
+/// the dot carries no words: the caller's status word and weight-500 name beside it
+/// are what the dot means, per section 34.
+pub fn dot<Msg>(mut v: ui.View<Msg>, t: oxide.theme.Theme, key: str) {
+    let p = resolve_dot(t)
+    let st = v.style(ui.Style { bg: .Some(p.fill), radius: p.radius, clip_children: true })
+    v.rect(key, ui.Box { style: st, w: .Fixed { pt: p.size }, h: .Fixed { pt: p.size } })
+}

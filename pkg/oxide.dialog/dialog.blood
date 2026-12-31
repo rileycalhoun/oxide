@@ -1,0 +1,306 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Oxide kit Dialog (oxide.dialog): the one modal every product surface uses, in the
+/// three settled forms. `confirm` draws the caller's title and wording with Cancel
+/// and one action button (the caller picks the button variant: Primary for a plain
+/// confirm, Destructive for a destructive one). `safeguard` adds one oxide.field
+/// entry the user must match before the Destructive action enables: the agent's
+/// name for an agent delete. `safeguard_account` adds two entries, password
+/// re-entry and the account name, and both must match. The wording itself is the
+/// caller's (the delete wording is section 36's, the connection wording section
+/// 29's); it is drawn as real text at the body step inside a panel the engine
+/// describes as a dialog, so screen readers read it in full, never shortened to
+/// an icon or a colour. Cancel is always present and always enabled. The component
+/// declares no animation of its own, so reduced-motion hosts lose nothing.
+///
+/// State split: the component owns presentation only. Whether a dialog is open,
+/// which form it takes, the wording, and the safeguard field states all live in
+/// the caller's app state; the caller draws the dialog as the last child of its
+/// root stack (after its content, so the overlay sits on top and fills the
+/// window) only while it is open. Outcomes come back as the caller's
+/// own messages: the cancel message and the confirm message, chosen per call
+/// site. Safeguard field states are caller-owned `ui.TextField`s, exactly as in
+/// oxide.field: changes arrive through the caller's `send` closures and the
+/// caller applies them with `ui.TextField.apply_change`.
+///
+/// Matching is exact: an entry enables the action only while its current value
+/// equals the caller-supplied expected string character for character, case
+/// included, with no trimming. Sections 36 and 29 settle nothing weaker, and a
+/// looser match would let a near-miss name delete an agent.
+///
+/// Focus, as far as Blood v0.0.22's ui allows: the scrim is a full-viewport
+/// overlay container with `blocks_input`, and the engine's authority admission
+/// scopes pointer hits and focus-owned key bindings to the topmost overlay, so
+/// the app beneath is inert while the dialog is open. Inside the panel, draw
+/// order is focus order (entry if any, then Cancel, then the action) and Tab /
+/// Shift+Tab cycle the visible enabled controls, starting at Cancel; the
+/// background is not in the cycle while the dialog is open. Escape anywhere in
+/// the panel delivers the cancel message. Moving focus itself is a command,
+/// not a draw act, and v0.0.22's measured behaviour (all of it exercised in
+/// this package's harness tests) is: a `cmds.focus(focus_target(...))` issued
+/// in the update that opens the dialog lands on a safeguard entry, whose
+/// reveal the engine's deferred focus handles, but does not land on a button
+/// revealed by that same update; issued once the dialog is mounted (any later
+/// update) it lands on the button as well. `focus_target` gives the right id
+/// for both cases. On cancel or confirm the caller issues `cmds.focus` back
+/// to the invoking element's id, which is already mounted, and that is what
+/// returns focus on close. There is no draw-time focus-trap primitive beyond
+/// the overlay scoping above, and this component does not pretend otherwise.
+///
+/// Announcements: a completed action is announced in words (sections 29 and
+/// 36). The component does not announce on its own: only the caller knows
+/// when the action has actually completed (for example once a delete is
+/// confirmed). The caller returns `cmds.announce(...)` (oxide.app) from the
+/// update that completes the action, with wording such as "Harness Engineer
+/// deleted.", and oxide.app delivers it to the host's screen reader through
+/// `ui.Window.a11y_announce`.
+///
+/// Element ids, relative to the id the caller's `key` resolves to: the panel is
+/// `"<key>_panel"`, the title `"<key>_title"`, the body `"<key>_body"`, the
+/// safeguard entry `"<key>_field"` (account form: `"<key>_password"` and
+/// `"<key>_name"`), Cancel `"<key>_cancel"`, and the action `"<key>_action"`.
+///
+/// The three forms each carry their own layout block on purpose: Blood
+/// closures are second-class values, so a shared frame function taking the
+/// entries' send closures as data does not check; the layout follows the
+/// shape oxide.button and oxide.field already use, with the pure parts
+/// (token resolution, matching, focus ids) shared below.
+namespace oxide.dialog
+
+/// Widest the panel gets, so the delete wording stays at a readable line length
+/// on wide windows; on narrow ones the scrim's padding is the margin.
+priv const PANEL_MAX_W: f32 = 520.0
+
+/// Paint, geometry, and type for the dialog chrome, resolved from theme tokens.
+/// Kept as plain data so tests can assert the token mapping without rendering.
+pub struct Paint {
+    pub scrim: ui.Color
+    pub panel_bg: ui.Color
+    pub panel_border: ui.Color
+    pub radius: f32
+    pub pad: f32
+    pub gap: f32
+    pub title_font: ui.Font
+    pub title_fg: ui.Color
+    pub title_h: f32
+    pub body_font: ui.Font
+    pub body_fg: ui.Color
+}
+
+/// Resolve the dialog chrome from `t`'s tokens: the theme scrim over the app, a
+/// raised-surface panel at the large radius, the title step for the title, and
+/// the body step for the wording.
+pub fn resolve(t: oxide.theme.Theme) -> Paint {
+    Paint {
+        scrim: t.scrim,
+        panel_bg: t.surface_raised,
+        panel_border: t.border,
+        radius: t.radius_lg,
+        pad: t.space_lg,
+        gap: t.space_md,
+        title_font: t.font(t.title),
+        title_fg: t.text,
+        title_h: t.title.size_pt * t.title.line_height,
+        body_font: t.font(t.body),
+        body_fg: t.text,
+    }
+}
+
+/// One safeguard entry: the field's label, whether its input is masked, the
+/// exact string its value must equal, and the caller's field state.
+pub struct Entry {
+    pub label: str
+    pub variant: oxide.field.Variant
+    pub expected: str
+    pub state: ui.TextField
+}
+
+/// The dialog's wording, grouped so the three strings cannot be transposed at
+/// a call site: the title, the body wording (read in full by screen readers),
+/// and the action button's label. The caller supplies all three; the settled
+/// texts live in sections 36 and 29.
+pub struct Spec {
+    pub title: str
+    pub body: str
+    pub action_label: str
+}
+
+/// The safeguard match: exact equality, case included, no trimming. An empty
+/// value never matches a real expected string, so the action starts disabled.
+pub fn matches(value: str, expected: str) -> bool { value == expected }
+
+/// The id of the element a caller focuses when the dialog opens: the safeguard
+/// entry's input when `entry_key` names one (the key the entry was drawn under:
+/// `"<key>_field"`, or `"<key>_password"` for the account form, whose first
+/// entry takes focus), otherwise the Cancel button, the safe default and the
+/// first control in focus order. `root` is the dialog root's own id.
+pub fn focus_target(root: ui.Id, key: str, entry_key: Option<str>) -> ui.Id {
+    let panel = root.child(std.text.concat(key, "_panel"))
+    match entry_key {
+        .Some(ek) => panel.child(ek).child(std.text.concat(ek, "_input"))
+        .None => panel.child(std.text.concat(key, "_actions")).child(std.text.concat(key, "_cancel"))
+    }
+}
+
+/// The scrim style shared by the three forms: the theme scrim colour, an
+/// overlay that blocks input to the app beneath, and one large spacing step of
+/// margin around the panel.
+fn scrim_style<Msg>(mut v: ui.View<Msg>, t: oxide.theme.Theme, p: Paint) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(p.scrim),
+        overlay: true,
+        blocks_input: true,
+        pad: ui.Insets.all(t.space_lg),
+    })
+}
+
+/// The panel style shared by the three forms: raised surface, theme border,
+/// large radius, one large spacing step of padding on every side.
+fn panel_style<Msg>(mut v: ui.View<Msg>, p: Paint) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(p.panel_bg),
+        border: .Some(p.panel_border),
+        border_w: 1.0,
+        radius: p.radius,
+        pad: ui.Insets.all(p.pad),
+        overlay: true,
+        clip_children: true,
+    })
+}
+
+/// Draw the title and the wording inside the panel: the title at the title
+/// step on one line, the body at the body step, wrapping to as many lines as
+/// the wording needs. Both are real text, read in full by screen readers.
+fn heading<Msg>(mut v: ui.View<Msg>, p: Paint, key: str, spec: Spec) {
+    let title_st = v.style(ui.Style {
+        color: .Some(p.title_fg),
+        font: p.title_font,
+        clip_children: true,
+    })
+    let title_key = std.text.concat(key, "_title")
+    v.text_box(title_key, spec.title, .Fill, .Fixed { pt: p.title_h }, title_st)
+    let body_st = v.style(ui.Style {
+        color: .Some(p.body_fg),
+        font: p.body_font,
+        clip_children: true,
+    })
+    let body_key = std.text.concat(key, "_body")
+    v.text_box(body_key, spec.body, .Fill, .Hug, body_st)
+}
+
+/// Draw the action row inside the panel: Cancel (always present, always
+/// enabled) then the form's action button, gated by `enabled`.
+fn actions<Msg>(
+    mut v: ui.View<Msg>,
+    t: oxide.theme.Theme,
+    key: str,
+    spec: Spec,
+    variant: oxide.button.Variant,
+    enabled: bool,
+    move on_cancel: Msg,
+    move on_confirm: Msg,
+) {
+    let actions_key = std.text.concat(key, "_actions")
+    let gap = t.space_sm
+    v.row(actions_key, ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .End, gap }) { mut v =>
+        let cancel_key = std.text.concat(key, "_cancel")
+        oxide.button.button(mut v, t, cancel_key, "Cancel", .None, .Secondary, true, on_cancel)
+        let action_key = std.text.concat(key, "_action")
+        oxide.button.button(mut v, t, action_key, spec.action_label, .None, variant, enabled, on_confirm)
+    }
+}
+
+/// The confirm form: the caller's title and wording, Cancel, and one action
+/// button in the caller's variant (Primary for a plain confirm, Destructive for
+/// a destructive confirm such as section 29's Block and Remove). Always enabled.
+pub fn confirm<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    t: oxide.theme.Theme,
+    key: str,
+    spec: Spec,
+    variant: oxide.button.Variant,
+    move on_cancel: Msg,
+    move on_confirm: Msg,
+) {
+    let p = resolve(t)
+    let scrim_st = scrim_style(mut v, t, p)
+    // The layout closure works from a clone of `key`: a closure may not capture a
+    // value that is also passed as a direct argument of the same call.
+    let inner_key = key.clone()
+    v.col(key, ui.Box { style: scrim_st, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        let panel_st = panel_style(mut v, p)
+        let panel_key = std.text.concat(inner_key, "_panel")
+        v.col(panel_key, ui.Box { style: panel_st, w: .Fill, h: .Hug, max_w: PANEL_MAX_W, gap: p.gap }) { mut v =>
+            v.describe_dialog()
+            v.key(ui.KeyIn.Escape, ui.Mods {}, on_cancel.clone())
+            heading(mut v, p, inner_key, spec)
+            actions(mut v, t, inner_key, spec, variant, true, on_cancel, on_confirm)
+        }
+    }
+}
+
+/// The safeguard form: the full destructive wording, one entry the user must
+/// match exactly (the agent's name, per section 36), Cancel, and the
+/// Destructive action, which stays disabled until the entry matches.
+pub fn safeguard<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    t: oxide.theme.Theme,
+    key: str,
+    spec: Spec,
+    entry: Entry,
+    move on_cancel: Msg,
+    move on_confirm: Msg,
+    send: |move ui.FieldChange| -> Msg,
+) {
+    let p = resolve(t)
+    let enabled = matches(entry.state.value, entry.expected)
+    let scrim_st = scrim_style(mut v, t, p)
+    let inner_key = key.clone()
+    v.col(key, ui.Box { style: scrim_st, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        let panel_st = panel_style(mut v, p)
+        let panel_key = std.text.concat(inner_key, "_panel")
+        v.col(panel_key, ui.Box { style: panel_st, w: .Fill, h: .Hug, max_w: PANEL_MAX_W, gap: p.gap }) { mut v =>
+            v.describe_dialog()
+            v.key(ui.KeyIn.Escape, ui.Mods {}, on_cancel.clone())
+            heading(mut v, p, inner_key, spec)
+            let field_key = std.text.concat(inner_key, "_field")
+            oxide.field.field(mut v, t, field_key, entry.label, entry.state, entry.variant, .None, send)
+            actions(mut v, t, inner_key, spec, .Destructive, enabled, on_cancel, on_confirm)
+        }
+    }
+}
+
+/// The account safeguard form (section 36): password re-entry plus the account
+/// name, both of which must match exactly before the Destructive action
+/// enables. The password entry is drawn first and takes focus first.
+pub fn safeguard_account<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    t: oxide.theme.Theme,
+    key: str,
+    spec: Spec,
+    move password: Entry,
+    move name: Entry,
+    move on_cancel: Msg,
+    move on_confirm: Msg,
+    password_send: |move ui.FieldChange| -> Msg,
+    name_send: |move ui.FieldChange| -> Msg,
+) {
+    let p = resolve(t)
+    let enabled = matches(password.state.value, password.expected) && matches(name.state.value, name.expected)
+    let scrim_st = scrim_style(mut v, t, p)
+    let inner_key = key.clone()
+    v.col(key, ui.Box { style: scrim_st, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        let panel_st = panel_style(mut v, p)
+        let panel_key = std.text.concat(inner_key, "_panel")
+        v.col(panel_key, ui.Box { style: panel_st, w: .Fill, h: .Hug, max_w: PANEL_MAX_W, gap: p.gap }) { mut v =>
+            v.describe_dialog()
+            v.key(ui.KeyIn.Escape, ui.Mods {}, on_cancel.clone())
+            heading(mut v, p, inner_key, spec)
+            let password_key = std.text.concat(inner_key, "_password")
+            oxide.field.field(mut v, t, password_key, password.label, password.state, password.variant, .None, password_send)
+            let name_key = std.text.concat(inner_key, "_name")
+            oxide.field.field(mut v, t, name_key, name.label, name.state, name.variant, .None, name_send)
+            actions(mut v, t, inner_key, spec, .Destructive, enabled, on_cancel, on_confirm)
+        }
+    }
+}

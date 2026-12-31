@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Tests for oxide.app: the announce command path end to end (update returns
+/// `cmds.announce`, the runtime applies it as a host effect, and the text lands
+/// unchanged in the Host announcement queue), plus the Host-level queue contract
+/// the native run loop drains. The final hop, `ui.Window.a11y_announce` on a real
+/// window, needs `ui.WindowHost` and a native window, so it cannot execute
+/// headless; delivery is covered up to the queue `sync_native` drains verbatim
+/// through `take_announcements`, and no further.
+namespace oxide.app
+
+@derive(Copy, Eq, Show)
+enum TestMsg {
+    Deleted
+    TwoAtOnce
+    Quiet
+}
+
+@derive(Copy, Eq, Show)
+struct TestApp {
+    updates: u64 = 0u64
+}
+
+impl App<TestMsg> for TestApp {
+    fn draw(s: TestApp, mut v: ui.View<TestMsg>) {
+        let _ = s
+        let _ = v
+    }
+
+    fn on_event(mut s: TestApp, ev: Event, mut host: Host) {
+        let _ = s
+        let _ = ev
+        let _ = host
+    }
+
+    fn update(mut s: TestApp, msg: TestMsg, mut cmds: Cmds<TestMsg>) {
+        s.updates += 1u64
+        match msg {
+            .Deleted => cmds.announce("Harness Engineer deleted.")
+            .TwoAtOnce => {
+                cmds.announce("First.")
+                cmds.announce("Second.")
+            }
+            .Quiet => {}
+        }
+    }
+}
+
+fn boot() -> (Runtime<TestApp, TestMsg>, ui.Scene<TestMsg>) {
+    let rt: Runtime<TestApp, TestMsg> = Runtime.new(TestApp {}, 360.0, 480.0)
+    let scene: ui.Scene<TestMsg> = ui.Scene.open<TestMsg>(256u64, 360.0, 480.0)
+    (move rt, move scene)
+}
+
+test "announce command from update lands in the host queue with its text unchanged" {
+    let (rt, scene) = boot()
+    dispatch(mut scene, mut rt, TestMsg.Deleted)
+    assert rt.state.updates == 1u64
+    assert rt.host.announcements_pending()
+    let taken = rt.host.take_announcements()
+    assert taken.len() == 1u64
+    match taken.get_cloned(0u64) {
+        .Some(text) => assert text == "Harness Engineer deleted."
+        .None => assert false
+    }
+    assert !rt.host.announcements_pending()
+}
+
+test "two announcements in one update queue in order" {
+    let (rt, scene) = boot()
+    dispatch(mut scene, mut rt, TestMsg.TwoAtOnce)
+    let taken = rt.host.take_announcements()
+    assert taken.len() == 2u64
+    match taken.get_cloned(0u64) {
+        .Some(text) => assert text == "First."
+        .None => assert false
+    }
+    match taken.get_cloned(1u64) {
+        .Some(text) => assert text == "Second."
+        .None => assert false
+    }
+}
+
+test "an update that does not announce leaves the queue empty" {
+    let (rt, scene) = boot()
+    dispatch(mut scene, mut rt, TestMsg.Quiet)
+    assert rt.state.updates == 1u64
+    assert !rt.host.announcements_pending()
+    assert rt.host.take_announcements().is_empty()
+}
+
+test "host announce queue is a deterministic handoff for native hosts" {
+    let host = Host.headless(320.0, 200.0)
+    assert !host.announcements_pending()
+    host.announce("Connection removed.")
+    assert host.announcements_pending()
+    let taken = host.take_announcements()
+    assert taken.len() == 1u64
+    match taken.get_cloned(0u64) {
+        .Some(text) => assert text == "Connection removed."
+        .None => assert false
+    }
+    assert !host.announcements_pending()
+}

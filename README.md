@@ -25,8 +25,8 @@ packaging tooling.
 3. **Cross-platform by construction.** Shared app code stays platform-agnostic; hosts supply
    surfaces, insets, IME, Back, lifecycle, and input details.
 4. **Effects over globals.** Platform access goes through Blood needs/fails/services/layers/provide.
-   Clipboard, host title, IME cursor, and lifecycle effects are explicit in oxide.app and
-   replaceable in tests.
+   Clipboard, host title, IME cursor, screen-reader announcements, and lifecycle effects are
+   explicit in oxide.app and replaceable in tests.
 5. **Testable and deterministic by default.** oxide.test steps frames through ui.Scene and any
    ui.engine.Backend with scripted input, element/rect lookup, and snapshot assertions.
 
@@ -40,6 +40,16 @@ packaging tooling.
 | oxide.theme | pkg/oxide.theme | Kit foundation (Phase 3, in progress): one resolved token set (type scale, spacing, colour roles) every kit component reads; products set accent and font only |
 | oxide.button | pkg/oxide.button | Kit Button component: one labelled button (primary, secondary, destructive), optional leading icon glyph, hover/pressed feedback, muted disabled state that sends nothing, all geometry and colour from oxide.theme tokens |
 | oxide.field | pkg/oxide.field | Kit Form field component: labelled single-line text entry with an inline error line, password variant with masked display, caller-owned `ui.TextField` state and change messages, all geometry and colour from oxide.theme tokens |
+| oxide.dialog | pkg/oxide.dialog | Kit Dialog component: modal confirm and destructive confirm with Cancel always present, plus safeguard forms whose action stays disabled until a typed entry matches exactly (agent name; password re-entry plus account name), all geometry and colour from oxide.theme tokens |
+| oxide.appbar | pkg/oxide.appbar | Kit App bar component: title in the title step, one primary action slot as an oxide.button (never a pill), and one overflow menu whose items are caller-supplied label/message pairs, with caller-supplied host insets respected, all geometry and colour from oxide.theme tokens |
+| oxide.badge | pkg/oxide.badge | Kit Badge and count component: a small count chip carrying the number as real text (the agent row's unsent count) and a filled unread dot, non-interactive and never the only carrier of meaning, all paint from oxide.theme tokens |
+| oxide.list | pkg/oxide.list | Kit List component: a scrollable vertical list of caller-drawn rows in static order, separated by token spacing rather than lines, plus an empty state slot (one line, one button), all geometry and colour from oxide.theme tokens |
+| oxide.agentrow | pkg/oxide.agentrow | Kit Agent row component: the home list's row for one agent — name (weight 500 while unread), status word or the needs-you words in its place, one-line preview, short relative time, and the unsent count and unread dot as trailing signals in a fixed order; the whole row is one press target, with a caller-supplied large-text arrangement |
+| oxide.msglist | pkg/oxide.msglist | Kit Message list component: the chat history — caller-owned scroll state over ui's virtual list, starting at the newest message, pinning to the bottom only while the user is there, paging older messages in at the top without moving the screen, and the "New activity" button as the only jump to the latest; rows are caller-drawn in five kinds (user, agent, activity, error, stopped) with per-kind paint from oxide.theme tokens |
+| oxide.streamtext | pkg/oxide.streamtext | Kit Streaming text component: one agent reply that grows in place as deltas arrive — a single text element at the message list's agent-message paint whose identity never changes between streaming and finished, a static "Working" word under it while the run is live (no blinking cursor, no animation), and the declared-height arithmetic the message list needs, all from oxide.theme tokens |
+| oxide.activity | pkg/oxide.activity | Kit Activity summary component: one muted "N calls done" line in the reply's space that expands in place to the caller's done lines, with failed lines listed individually (outcome words in the line, the error colour behind them) expanding to the full command and captured output in a capped, scrollable region, all from oxide.theme tokens |
+| oxide.statusline | pkg/oxide.statusline | Kit Quiet status line component: one small line inside the chat for transient states — "Reconnecting…", "Connection lost — still trying" with a "Retry now" action, and caller-worded error lines with a "Send again" action where it makes sense; never a pop-up, never a toast, never blocking, all from oxide.theme tokens |
+| oxide.voicebutton | pkg/oxide.voicebutton | Kit Voice button component: the composer's microphone control — "Voice input" while idle, a labelled "Listening…" stop control while the recognizer is live, and nothing at all on a device with no recognizer; built on oxide.button, caller owns the recognizer and the transcript |
 | terminal | apps/terminal | Modern terminal app built on ui.terminal.PaneState, tabs, recursive split panes, palette, settings, configurable keybindings, shell integration, selection/copy/paste, search, IME |
 | terminal.android | hosts/android | Android NativeActivity entry, vendored Blood Android C host, Kotlin Activity/View host, narrow JNI bridge |
 | oxide.tool | tools/oxide | Blood-written CLI: test, build-android, build-mac, run-linux |
@@ -144,7 +154,7 @@ hosts are intentionally out of scope for slice 1.
 | 0 — Foundations | Workspace/package layout, pinned Blood revision, docs, facade, headless test skeleton | Done for terminal slice 1 |
 | 1 — Terminal slice | oxide.app runtime, oxide.test harness, terminal app on Blood terminal stack, Kotlin Android host, Blood packaging CLI | Implemented; Android runtime smoke-tested on x86_64 emulator; physical-device/arm64 and macOS verification remain |
 | 2 — Broader hosts | iOS, Windows, Linux, Web/WASM hosts; Android device/emulator CI; macOS signed release | Planned |
-| 3 — Services & kit | oxide.kit/theme/nav/platform contracts, component breadth | In progress: oxide.theme, oxide.button, and oxide.field landed; remaining components and oxide.nav follow |
+| 3 — Services & kit | oxide.kit/theme/nav/platform contracts, component breadth | In progress: oxide.theme, oxide.button, oxide.field, oxide.dialog, oxide.appbar, oxide.badge, oxide.list, oxide.agentrow, oxide.msglist, oxide.streamtext, oxide.activity, oxide.statusline, and oxide.voicebutton landed, plus the oxide.app announce host effect; remaining components and oxide.nav follow |
 | 4 — Dev tools | oxide new/dev/snap CLI, editor integration, packaging automation | Planned |
 | 5 — Public release | Stable contracts, release process, license/NOTICE review | Planned |
 

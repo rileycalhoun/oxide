@@ -1,0 +1,15 @@
+/// Oxide kit List component (Phase 3 kit): a scrollable vertical list with static
+/// order, spacing separators, and an empty state slot, built on oxide.theme tokens.
+Package {
+    name: "oxide.list"
+    version: "0.1.0"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "oxide.theme" }
+        Dep { name: "oxide.button" }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+    test_deps: [Dep { name: "oxide.app" }, Dep { name: "oxide.test" }]
+}
