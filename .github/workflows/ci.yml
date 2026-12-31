@@ -56,6 +56,20 @@ jobs:
           done
           exit $fail
 
+      - name: Diagnose blood check (temporary)
+        env:
+          BLOOD_CC: ${{ github.workspace }}/tools/ci/blood-cc-clang
+        run: |
+          chmod +x tools/ci/blood-cc-clang
+          echo "BLOOD_CC=$BLOOD_CC"
+          ls -la tools/ci/ || true
+          clang --version || true
+          blood check pkg/oxide > /tmp/check-out.txt 2>&1 || true
+          head -40 /tmp/check-out.txt | while IFS= read -r line; do
+            clean=$(printf '%s' "$line" | tr -d '%' | cut -c1-200)
+            echo "::error::CHECKOUT: $clean"
+          done
+
       - name: blood lint
         env:
           BLOOD_CC: ${{ github.workspace }}/tools/ci/blood-cc-clang
