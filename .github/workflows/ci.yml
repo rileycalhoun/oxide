@@ -90,9 +90,11 @@ jobs:
           BLOOD_CC: ${{ github.workspace }}/tools/ci/blood-cc-clang
         run: |
           set -eu
+          fail=0
           for d in pkg/*/; do
             if [ -f "${d}package.blood" ]; then
               echo "== blood test $d"
-              blood test "$d"
+              blood test "$d" || { fail=1; echo "::error::blood test failed for $d"; }
             fi
           done
+          exit $fail
