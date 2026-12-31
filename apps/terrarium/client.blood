@@ -33,16 +33,16 @@
 namespace terrarium
 
 /// The harness base address: one named constant in one place, as the
-/// milestone requires. This is the harness machine's tailnet address
-/// (100.123.123.77, port 8080): the device build points here, and the
-/// route that makes the harness reachable at it is Riley's decision,
-/// not something the app or this build creates. Headless work
-/// overrides nothing — the same constant is compiled in, and the
-/// scripted-response seam is what headless tests drive. Plain HTTP is
-/// the M1 local test setup; the production TLS question is out of
-/// scope for this stage (Blood's own TLS is unaudited, and
-/// `http.tls` is marked not for production).
-pub const BASE_URL: str = "http://100.123.123.77:8080"
+/// milestone requires. This is the harness on terrarium-01
+/// (135.148.16.183, port 8444), confirmed answering from off-host;
+/// the route that exposes it is Ops's deployment, not something the
+/// app or this build creates. Headless work overrides nothing — the
+/// same constant is compiled in, and the scripted-response seam is
+/// what headless tests drive. Plain HTTP is the M1 test setup; the
+/// production TLS question is out of scope for this stage (Blood's
+/// own TLS is unaudited, and `http.tls` is marked not for
+/// production).
+pub const BASE_URL: str = "http://135.148.16.183:8444"
 
 /// The app version sent as `X-App-Version` on every request; the
 /// harness's minimum-version decision reads it.
