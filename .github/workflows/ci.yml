@@ -45,7 +45,16 @@ jobs:
         run: |
           chmod +x tools/ci/blood-cc-clang
           blood --version
-          blood check
+          # Diagnostic form: check every workspace member and report each
+          # result, so one red member cannot hide the state of the rest.
+          fail=0
+          for d in pkg/*/ apps/*/ tools/*/ hosts/*/; do
+            if [ -f "${d}package.blood" ]; then
+              echo "== blood check $d"
+              blood check "$d" || { fail=1; echo "::error::blood check failed for $d"; }
+            fi
+          done
+          exit $fail
 
       - name: blood lint
         env:
