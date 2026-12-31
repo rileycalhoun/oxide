@@ -50,15 +50,15 @@ packaging tooling.
 | oxide.activity | pkg/oxide.activity | Kit Activity summary component: one muted "N calls done" line in the reply's space that expands in place to the caller's done lines, with failed lines listed individually (outcome words in the line, the error colour behind them) expanding to the full command and captured output in a capped, scrollable region, all from oxide.theme tokens |
 | oxide.statusline | pkg/oxide.statusline | Kit Quiet status line component: one small line inside the chat for transient states — "Reconnecting…", "Connection lost — still trying" with a "Retry now" action, and caller-worded error lines with a "Send again" action where it makes sense; never a pop-up, never a toast, never blocking, all from oxide.theme tokens |
 | oxide.voicebutton | pkg/oxide.voicebutton | Kit Voice button component: the composer's microphone control — "Voice input" while idle, a labelled "Listening…" stop control while the recognizer is live, and nothing at all on a device with no recognizer; built on oxide.button, caller owns the recognizer and the transcript |
-| oxide.composer | pkg/oxide.composer | Kit Composer component: the chat input row — oxide.field text entry, the voice button, and one morphing action button that is Send, Stop ("Stop [agent name]'s run") while the field is empty during a run, and "Stopping…" while a stop is in flight; hardware Enter sends; caller owns the field state, the run flags, and the send pipeline |
+| oxide.composer | pkg/oxide.composer | Kit Composer component: the chat input row — a text entry (oxide.field single-line, or the growing platform-edited multiline form capped at MAX_GROW_LINES display lines, then scrolling inside itself), the voice button, and one morphing action button that is Send, Stop ("Stop [agent name]'s run") while the field is empty during a run, and "Stopping…" while a stop is in flight; hardware Enter sends; caller owns the field state, the run flags, and the send pipeline |
 | oxide.conncard | pkg/oxide.conncard | Kit Connection request card component: section 29's card in two forms — a pending request showing only the requesting agent's name, handle, and note, the user's agent it asks to connect to, and Accept, Decline, and Block buttons; and an existing connection with the standing line "Messages you already have stay in this agent's history." and Remove; every action delivers the caller's own message, caller owns the connection state |
 | oxide.nav | pkg/oxide.nav | Kit Navigation component: a caller-owned screen stack over the single-window runtime — push, pop (a no-op at the root), reset, and deep entry that lands on a named screen over the root (a push tap opens one agent's session, section 28); host Back is bound only while the stack can pop, so Back at the root stays the host's; nav owns no content, screens are the app's own values |
 | terminal | apps/terminal | Modern terminal app built on ui.terminal.PaneState, tabs, recursive split panes, palette, settings, configurable keybindings, shell integration, selection/copy/paste, search, IME |
 | terminal.android | hosts/android | Android NativeActivity entry, vendored Blood Android C host, Kotlin Activity/View host, narrow JNI bridge |
 | oxide.tool | tools/oxide | Blood-written CLI: test, build-android, build-mac, run-linux |
 
-Workspace manifests pin Blood through package.lock and workspace.blood (Blood v0.0.23 release
-packages; compiler checked with blood 0.0.23). All new source files carry Apache-2.0 SPDX headers.
+Workspace manifests pin Blood through package.lock and workspace.blood (Blood v0.0.28 release
+packages; compiler checked with blood 0.0.28). All new source files carry Apache-2.0 SPDX headers.
 
 ## Terminal app
 
@@ -112,10 +112,10 @@ and the same pure runtime is exported by the Android cdylib.
 
 ## Building and packaging
 
-Blood CLI tool (built in Blood; workspace.blood pins toolchain 0.0.23):
+Blood CLI tool (built in Blood; workspace.blood pins toolchain 0.0.28):
 
 ~~~sh
-blood toolchain install 0.0.23     # once per machine (auto-installs from the pin)
+blood toolchain install 0.0.28     # once per machine (auto-installs from the pin)
 BLOOD_CC="${BLOOD_CC:-clang}" blood build --dev oxide.tool.main -o build/oxide
 ./build/oxide test
 ./build/oxide build-android

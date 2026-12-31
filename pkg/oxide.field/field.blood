@@ -125,8 +125,8 @@ fn byte_offset(text: str, index: u64) -> u64 {
 /// Re-express a selection made in `from`'s byte coordinates in `to`'s, by way of
 /// character indices. Valid because the masked text has the same character count
 /// as the real text.
-fn map_selection(sel: ui.FieldSelection, from: str, to: str) -> ui.FieldSelection {
-    ui.FieldSelection {
+fn map_selection(sel: ui.doc.Selection, from: str, to: str) -> ui.doc.Selection {
+    ui.doc.Selection {
         anchor: byte_offset(to, char_index(from, sel.anchor)),
         caret: byte_offset(to, char_index(from, sel.caret)),
     }

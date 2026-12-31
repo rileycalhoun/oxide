@@ -296,7 +296,7 @@ pub fn State.scroll_by(mut s: State, dy: f32) -> bool {
 /// Jump to the newest row — the "New activity" button's whole job, and
 /// the only programmatic jump the component offers.
 pub fn State.jump_to_latest(mut s: State) {
-    let _ = s.list.scroll_to(ui.engine.I64_MAX)
+    let _ = s.list.scroll_to(std.i64.MAX)
     s.unseen = 0u64
 }
 
