@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Tests for oxide.conncard: pure tests first — the card's token
+/// mapping in both appearances and the settled labels and standing
+/// line, character for character — then oxide.test harness tests over
+/// a tiny app that shows one card: the request form renders exactly
+/// the settled fields in section 29's order and each of Accept,
+/// Decline, and Block delivers its own message; the connection form
+/// renders the standing line and Remove delivers its message; and a
+/// long note wraps, growing the card while the actions stay on it.
+/// The harness cannot read element text, so the exact words are
+/// asserted in the pure tests through the constants, and the harness
+/// asserts presence, geometry, and delivery.
+namespace oxide.conncard
+
+// ---- Pure tests (no rendering) ----
+
+test "the card resolves from the theme's card tokens in both appearances" {
+    for t in [oxide.theme.Theme.dark(), oxide.theme.Theme.light()] {
+        let p = resolve(t)
+        assert p.panel_bg == t.surface_raised && p.panel_border == t.border
+        assert p.radius == t.radius_lg && p.pad == t.space_lg && p.gap == t.space_md
+        assert p.name_font.size_pt == t.card_title.size_pt && p.name_font.face == t.card_title.face
+        assert p.handle_font.size_pt == t.card_body.size_pt && p.handle_font.face == t.card_body.face
+        assert p.body_font.size_pt == t.card_body.size_pt && p.body_font.face == t.card_body.face
+        assert p.name_fg == t.text && p.body_fg == t.text
+        assert p.handle_fg == t.muted_text && p.muted_fg == t.muted_text
+    }
+}
+
+test "the labels and the standing line are section 29's own words" {
+    assert ACCEPT == "Accept"
+    assert DECLINE == "Decline"
+    assert BLOCK == "Block"
+    assert REMOVE == "Remove"
+    assert HISTORY_LINE == "Messages you already have stay in this agent's history."
+}
+
+// ---- Harness tests (oxide.test) ----
+
+@derive(Copy, Eq, Show)
+enum TestMsg {
+    Accept
+    Decline
+    Block
+    Remove
+}
+
+/// The tiny app: one card on a plain screen, in whichever form the
+/// test booted, counting each action's deliveries. The app owns the
+/// data and the counts, as a real connections screen will.
+@derive(Copy)
+struct CardApp {
+    connected: bool
+    long_note: bool
+    accepts: u64 = 0u64
+    declines: u64 = 0u64
+    blocks: u64 = 0u64
+    removes: u64 = 0u64
+}
+
+const SHORT_NOTE: str = "For sharing build results."
+
+const LONG_NOTE: str = "For sharing the results of the overnight build runs, the weekly cost summaries, and the notes from each review pass, so both agents can pick up the same work without either user having to copy anything across by hand."
+
+impl oxide.app.App<TestMsg> for CardApp {
+    fn draw(s: CardApp, mut v: ui.View<TestMsg>) {
+        let t = oxide.theme.Theme.dark()
+        let root_st = v.style(ui.Style { bg: .Some(t.surface) })
+        v.col("card_app", ui.Box { style: root_st, w: .Fill, h: .Fill, align: .Start, justify: .Start }) { mut v =>
+            if s.connected {
+                let conn = Connection { name: "Ops", handle: "@lane/ops", target: "Harness Engineer" }
+                connection(mut v, t, "card", conn, TestMsg.Remove)
+            } else {
+                let note = if s.long_note { LONG_NOTE } else { SHORT_NOTE }
+                let req = Request { name: "Ops", handle: "@lane/ops", note, target: "Harness Engineer" }
+                request(mut v, t, "card", req, TestMsg.Accept, TestMsg.Decline, TestMsg.Block)
+            }
+        }
+    }
+
+    fn on_event(mut s: CardApp, ev: oxide.app.Event, mut host: oxide.app.Host) {
+        let _ = s
+        let _ = ev
+        let _ = host
+    }
+
+    fn update(mut s: CardApp, msg: TestMsg, mut cmds: oxide.app.Cmds<TestMsg>) {
+        let _ = cmds
+        match msg {
+            .Accept => s.accepts += 1u64
+            .Decline => s.declines += 1u64
+            .Block => s.blocks += 1u64
+            .Remove => s.removes += 1u64
+        }
+    }
+}
+
+priv fn boot(connected: bool, long_note: bool) -> (oxide.app.Runtime<CardApp, TestMsg>, oxide.test.Harness<TestMsg>) {
+    let app = CardApp { connected, long_note }
+    let rt: oxide.app.Runtime<CardApp, TestMsg> = oxide.app.Runtime.new(app, 360.0, 480.0)
+    let harness = oxide.test.Harness.new<TestMsg>(512u64, 360.0, 480.0)
+    (move rt, move harness)
+}
+
+fn card_id() -> ui.Id { ui.Id.root().child("card_app").child("card") }
+
+fn actions_id() -> ui.Id { card_id().child("card_actions") }
+
+fn press_at(mut h: oxide.test.Harness<TestMsg>, mut rt: oxide.app.Runtime<CardApp, TestMsg>, id: ui.Id) {
+    let r = h.expect_rect(id)
+    let _ = h.down(mut rt, r.x + r.w / 2.0, r.y + r.h / 2.0)
+    let _ = h.up(mut rt, r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+test "the request form renders the settled fields in order, and each action delivers its own message" {
+    let (rt, h) = boot(false, false)
+    let _ = h.step(mut rt)
+    let card = card_id()
+    // Exactly the settled fields: name, handle, note, target, and the
+    // three buttons with their labels. No history line on a request.
+    for part in ["_name", "_handle", "_note", "_target"] {
+        assert h.has(card.child(std.text.concat("card", part)))
+    }
+    let actions = actions_id()
+    for part in ["_accept", "_decline", "_block"] {
+        assert h.has(actions.child(std.text.concat("card", part)))
+    }
+    assert h.has(actions.child("card_accept").child("card_accept_label"))
+    assert h.has(actions.child("card_decline").child("card_decline_label"))
+    assert h.has(actions.child("card_block").child("card_block_label"))
+    assert !h.has(card.child("card_history"))
+    assert !h.has(actions.child("card_remove"))
+    // Reading order top to bottom: name, handle, note, target, then
+    // the action row; the buttons sit left to right in focus order.
+    let name_y = h.expect_rect(card.child("card_name")).y
+    let handle_y = h.expect_rect(card.child("card_handle")).y
+    let note_y = h.expect_rect(card.child("card_note")).y
+    let target_y = h.expect_rect(card.child("card_target")).y
+    let accept = h.expect_rect(actions.child("card_accept"))
+    let decline = h.expect_rect(actions.child("card_decline"))
+    let block = h.expect_rect(actions.child("card_block"))
+    assert name_y < handle_y && handle_y < note_y && note_y < target_y && target_y < accept.y
+    assert accept.x < decline.x && decline.x < block.x
+    assert accept.h == oxide.theme.Theme.dark().min_target
+    assert decline.h == oxide.theme.Theme.dark().min_target
+    assert block.h == oxide.theme.Theme.dark().min_target
+    // Each button delivers its own caller message, and only that one.
+    press_at(mut h, mut rt, actions.child("card_accept"))
+    assert rt.state.accepts == 1u64 && rt.state.declines == 0u64 && rt.state.blocks == 0u64
+    press_at(mut h, mut rt, actions.child("card_decline"))
+    assert rt.state.accepts == 1u64 && rt.state.declines == 1u64 && rt.state.blocks == 0u64
+    press_at(mut h, mut rt, actions.child("card_block"))
+    assert rt.state.accepts == 1u64 && rt.state.declines == 1u64 && rt.state.blocks == 1u64
+    assert rt.state.removes == 0u64
+}
+
+test "the connection form renders the standing line, and Remove delivers its message" {
+    let (rt, h) = boot(true, false)
+    let _ = h.step(mut rt)
+    let card = card_id()
+    for part in ["_name", "_handle", "_target", "_history"] {
+        assert h.has(card.child(std.text.concat("card", part)))
+    }
+    let actions = actions_id()
+    assert h.has(actions.child("card_remove"))
+    assert h.has(actions.child("card_remove").child("card_remove_label"))
+    // Nothing from the request form leaks into a connection.
+    assert !h.has(card.child("card_note"))
+    assert !h.has(actions.child("card_accept"))
+    assert !h.has(actions.child("card_decline"))
+    assert !h.has(actions.child("card_block"))
+    // The standing line stands between the identity and Remove.
+    let target_y = h.expect_rect(card.child("card_target")).y
+    let history_y = h.expect_rect(card.child("card_history")).y
+    let remove = h.expect_rect(actions.child("card_remove"))
+    assert target_y < history_y && history_y < remove.y
+    assert remove.h == oxide.theme.Theme.dark().min_target
+    press_at(mut h, mut rt, actions.child("card_remove"))
+    assert rt.state.removes == 1u64
+    assert rt.state.accepts == 0u64 && rt.state.declines == 0u64 && rt.state.blocks == 0u64
+}
+
+test "a long note wraps and grows the card, and the actions stay on the card" {
+    let (rt_short, h_short) = boot(false, false)
+    let _ = h_short.step(mut rt_short)
+    let short_card = h_short.expect_rect(card_id())
+    let short_accept = h_short.expect_rect(actions_id().child("card_accept"))
+    let (rt, h) = boot(false, true)
+    let _ = h.step(mut rt)
+    let card = h.expect_rect(card_id())
+    let accept = h.expect_rect(actions_id().child("card_accept"))
+    // The wrapped note takes more room than the one-line note, the
+    // action row moves down with it, and the buttons remain inside
+    // the card's own bounds.
+    assert card.h > short_card.h
+    assert accept.y > short_accept.y
+    assert accept.y + accept.h <= card.y + card.h
+    press_at(mut h, mut rt, actions_id().child("card_accept"))
+    assert rt.state.accepts == 1u64
+}

@@ -1,0 +1,241 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Oxide kit Connection request card (oxide.conncard): the card section
+/// 29 settles for cross-account agent connections (rules in section
+/// 17), in its two forms. It is a screen-level assembly of finished
+/// parts — a bounded card surface in the theme's card conventions
+/// (raised surface, large radius, card type steps) holding real text
+/// and oxide.button actions — not a primitive.
+///
+/// The request form shows only, in this order:
+/// - the requesting agent's name, and its handle (such as `@lane/ops`)
+///   under it — all a handle ever reveals is the agent and, in its
+///   first part, the owner's account; nothing more about the account
+///   is shown;
+/// - its short note saying what the connection is for — the only
+///   content that crosses before a connection exists;
+/// - which of the user's agents it is asking to connect to;
+/// - three buttons: Accept, Decline, Block.
+///
+/// Nothing else is shown: no session history, memory, workspace files,
+/// skills, other agents of that account, no avatar, no timestamps —
+/// there is nothing to browse. The user decides one thing: may these
+/// two agents exchange messages.
+///
+/// The connection form shows the same identity (name, handle, the
+/// user's agent) for an existing connection, the standing line
+/// `HISTORY_LINE` — section 29's exact words, because removing is not
+/// a delete and the screen says so — and one button: Remove.
+///
+/// Actions: every button delivers the caller's own message and nothing
+/// else happens in this component. Accept and Decline are one tap each
+/// (settled, sections 17 and 29). Block refuses future requests from
+/// that agent, per agent, and the blocked side is not told; Remove
+/// stops new messages at once and delivered messages stay in history.
+/// Whether a Block or Remove tap first asks through a dialog is the
+/// caller's flow, not the card's: the caller that wants one opens
+/// oxide.dialog (whose confirm form carries section 29's destructive
+/// wording) from the message this card delivers, exactly as the caller
+/// owns every other consequence. The component owns no connection
+/// state and no confirmation flow.
+///
+/// Button forms: Accept is Primary (the one affirmative action),
+/// Decline is Secondary (a plain no with no consequence to the user's
+/// own data), and Block and Remove are Destructive — the variant
+/// oxide.dialog's confirm form already reserves for section 29's Block
+/// and Remove wordings. Every control is a real button with a text
+/// label at the theme's 48dp floor, in top-to-bottom reading order,
+/// which is the focus order. The component declares no animation of
+/// its own, so reduced-motion hosts lose nothing.
+///
+/// Announcements: the component does not announce on its own. Section
+/// 29 settles that a completed removal is announced in words, not only
+/// by the row disappearing; only the caller knows when the removal has
+/// actually completed, so the caller returns oxide.app's
+/// `cmds.announce(...)` from the update that completes it.
+///
+/// State split: the caller owns everything stateful — the request and
+/// connection data, which form (if any) is on screen, and every
+/// consequence of the four messages. The field strings are the
+/// caller's data, drawn in the settled order: the sections settle
+/// which fields show, not a sentence template, so the component
+/// composes no wording of its own beyond the button labels and the
+/// standing history line.
+///
+/// Element ids, relative to the caller's `key`: the name is
+/// `"<key>_name"`, the handle `"<key>_handle"`, the note
+/// `"<key>_note"`, the target agent `"<key>_target"`, the standing
+/// line `"<key>_history"`, and the buttons `"<key>_accept"`,
+/// `"<key>_decline"`, `"<key>_block"`, `"<key>_remove"` (each with
+/// oxide.button's `"<key>_accept_label"`-style label child).
+namespace oxide.conncard
+
+/// The Accept button's settled label (section 29).
+pub const ACCEPT: str = "Accept"
+
+/// The Decline button's settled label (section 29).
+pub const DECLINE: str = "Decline"
+
+/// The Block button's settled label (section 29).
+pub const BLOCK: str = "Block"
+
+/// The Remove button's settled label (section 29).
+pub const REMOVE: str = "Remove"
+
+/// The connection form's standing line, section 29's exact words:
+/// removing a connection is not a delete, and the screen says so.
+pub const HISTORY_LINE: str = "Messages you already have stay in this agent's history."
+
+/// A pending request's data, in the order the card shows it: the
+/// requesting agent's name and handle, its short note, and the user's
+/// agent it asks to connect to (the target agent's name, as the caller
+/// displays it). Grouped so the strings cannot be transposed at a call
+/// site.
+pub struct Request {
+    pub name: str
+    pub handle: str
+    pub note: str
+    pub target: str
+}
+
+/// An existing connection's data: the connected agent's name and
+/// handle, and the user's agent it is connected to.
+pub struct Connection {
+    pub name: str
+    pub handle: str
+    pub target: str
+}
+
+/// Paint, geometry, and type for the card, resolved from theme tokens.
+/// One resolution serves both forms: they share the surface and the
+/// identity block, and differ only in which lines and buttons follow.
+/// Kept as plain data so tests can assert the token mapping without
+/// rendering a frame.
+pub struct Paint {
+    pub panel_bg: ui.Color
+    pub panel_border: ui.Color
+    pub radius: f32
+    pub pad: f32
+    pub gap: f32
+    /// The agent's name: the card title step, in the text colour.
+    pub name_font: ui.Font
+    pub name_fg: ui.Color
+    /// The handle: the card body step, muted — it is the secondary
+    /// identity line under the name.
+    pub handle_font: ui.Font
+    pub handle_fg: ui.Color
+    /// The note, the target agent, and the standing line: the card
+    /// body step. The standing line is muted; it is an explanation
+    /// that stands on the card, not content from the other agent.
+    pub body_font: ui.Font
+    pub body_fg: ui.Color
+    pub muted_fg: ui.Color
+}
+
+/// Resolve the card's paint from `t`'s tokens: a raised-surface panel
+/// at the large radius, the card title step for the name, and the card
+/// body step for every other line.
+pub fn resolve(t: oxide.theme.Theme) -> Paint {
+    Paint {
+        panel_bg: t.surface_raised,
+        panel_border: t.border,
+        radius: t.radius_lg,
+        pad: t.space_lg,
+        gap: t.space_md,
+        name_font: t.font(t.card_title),
+        name_fg: t.text,
+        handle_font: t.font(t.card_body),
+        handle_fg: t.muted_text,
+        body_font: t.font(t.card_body),
+        body_fg: t.text,
+        muted_fg: t.muted_text,
+    }
+}
+
+/// The card's panel style: raised surface, theme border, large
+/// radius, one large spacing step of padding on every side.
+fn panel_style<Msg>(mut v: ui.View<Msg>, p: Paint) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(p.panel_bg),
+        border: .Some(p.panel_border),
+        border_w: 1.0,
+        radius: p.radius,
+        pad: ui.Insets.all(p.pad),
+        clip_children: true,
+    })
+}
+
+/// One wrapping text line of the card at the given font and colour,
+/// filled to the card's width and as tall as its words need.
+fn line<Msg>(mut v: ui.View<Msg>, key: str, text: str, font: ui.Font, fg: ui.Color) {
+    let st = v.style(ui.Style { color: .Some(fg), font, clip_children: true })
+    v.text_box(key, text, .Fill, .Hug, st)
+}
+
+/// The identity block both forms open with: the agent's name at the
+/// card title step, and its handle under it. Draw order is reading
+/// order and focus order.
+fn identity<Msg>(mut v: ui.View<Msg>, p: Paint, key: str, name: str, handle: str) {
+    line(mut v, std.text.concat(key, "_name"), name, p.name_font, p.name_fg)
+    line(mut v, std.text.concat(key, "_handle"), handle, p.handle_font, p.handle_fg)
+}
+
+/// The request form: the requesting agent's identity, its note, and
+/// the Accept, Decline, and Block buttons, each delivering the
+/// caller's own message. One tap each; the caller owns every
+/// consequence, including any dialog it chooses to open first.
+pub fn request<Msg>(
+    mut v: ui.View<Msg>,
+    t: oxide.theme.Theme,
+    key: str,
+    req: Request,
+    move on_accept: Msg,
+    move on_decline: Msg,
+    move on_block: Msg,
+) {
+    let p = resolve(t)
+    let panel_st = panel_style(mut v, p)
+    // Child keys come from a clone of `key`: a closure may not capture
+    // a value that is also passed as a direct argument of the same
+    // call, and `key` itself goes to the column below.
+    let inner_key = key.clone()
+    v.col(key, ui.Box { style: panel_st, w: .Fill, h: .Hug, gap: p.gap }) { mut v =>
+        identity(mut v, p, inner_key, req.name, req.handle)
+        line(mut v, std.text.concat(inner_key, "_note"), req.note, p.body_font, p.body_fg)
+        line(mut v, std.text.concat(inner_key, "_target"), req.target, p.body_font, p.body_fg)
+        let actions_key = std.text.concat(inner_key, "_actions")
+        v.row(actions_key, ui.Box { w: .Fill, h: .Hug, align: .Center, gap: t.space_sm }) { mut v =>
+            oxide.button.button(
+                mut v, t, std.text.concat(inner_key, "_accept"), ACCEPT, .None, .Primary, true, on_accept)
+            oxide.button.button(
+                mut v, t, std.text.concat(inner_key, "_decline"), DECLINE, .None, .Secondary, true, on_decline)
+            oxide.button.button(
+                mut v, t, std.text.concat(inner_key, "_block"), BLOCK, .None, .Destructive, true, on_block)
+        }
+    }
+}
+
+/// The existing-connection form: the connected agent's identity, the
+/// standing line that delivered messages stay in history, and the
+/// Remove button delivering the caller's message.
+pub fn connection<Msg>(
+    mut v: ui.View<Msg>,
+    t: oxide.theme.Theme,
+    key: str,
+    conn: Connection,
+    move on_remove: Msg,
+) {
+    let p = resolve(t)
+    let panel_st = panel_style(mut v, p)
+    let inner_key = key.clone()
+    v.col(key, ui.Box { style: panel_st, w: .Fill, h: .Hug, gap: p.gap }) { mut v =>
+        identity(mut v, p, inner_key, conn.name, conn.handle)
+        line(mut v, std.text.concat(inner_key, "_target"), conn.target, p.body_font, p.body_fg)
+        line(mut v, std.text.concat(inner_key, "_history"), HISTORY_LINE, p.body_font, p.muted_fg)
+        let actions_key = std.text.concat(inner_key, "_actions")
+        v.row(actions_key, ui.Box { w: .Fill, h: .Hug, align: .Center, gap: t.space_sm }) { mut v =>
+            oxide.button.button(
+                mut v, t, std.text.concat(inner_key, "_remove"), REMOVE, .None, .Destructive, true, on_remove)
+        }
+    }
+}
