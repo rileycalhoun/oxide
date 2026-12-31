@@ -82,8 +82,11 @@
 /// settled touch half of section 35's keyboard rule) and which
 /// reports its own grown height while it is up. A host with no
 /// platform editor — the desktop shells, the headless harness, and
-/// oxide's vendored Android host, which is still Blood v0.0.22 and
-/// predates that editor — paints the multiline field's wrapped
+/// oxide's vendored Android host running in its NativeActivity
+/// embedding (the host is Blood v0.0.28 since stage B and carries
+/// the editor machinery, but only a BloodView embedding presents
+/// the editor; the terminal's NativeActivity host is not one) —
+/// paints the multiline field's wrapped
 /// value at the declared geometry but cannot take input into it;
 /// on those hosts the single-line form is the entry that works.
 /// (2) The single-line form still cannot grow or take a committed

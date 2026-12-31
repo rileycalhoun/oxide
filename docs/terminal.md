@@ -122,15 +122,15 @@ Pinned Blood release packages (v0.0.28, per package.lock):
    clipboard read/paste queries surface as `PaneAction.OscExt` and the app does not answer them
    yet. The app also supports iTerm2 OSC 1337 Copy and Kitty 5522 extended clipboard events when
    forwarded.
-   The vendored Android host files remain the Blood v0.0.22 copies recorded in
-   `hosts/android/VENDORED.md`; re-vendor from the pinned release (v0.0.28) before the next Android build verification.
+   The vendored Android host files are the Blood v0.0.28 copies recorded in
+   `hosts/android/VENDORED.md`.
 2. **Terminal pane serialization/persistence.** PaneState does not expose a scrollback/screen
    serializer; Android snapshot persistence saves terminal config only (theme/font/scrollback/
    toggles), not live pane contents.
 3. **Android host gaps:** clipboard writes/reads are wired through the runtime Host effects ->
    C bridge (oxide_android_clipboard_write/read) -> Kotlin host ClipboardManager helpers, and
    accessibility announcements go through the JNI bridge to the Kotlin decor view. The vendored
-   Blood v0.0.22 Android C host includes additions such as font/image host hooks and an
+   Blood v0.0.28 Android C host now includes additions such as font/image host hooks and an
    optional BloodView Java path, but this slice keeps its Kotlin NativeActivity host; full Android
    accessibility node projection from ui.android remains a stub in that NativeActivity path, and
    device execution of clipboard/IME/a11y/soft-keyboard paths is still unverified in this

@@ -1,0 +1,1046 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Terrarium harness client layer: everything the app knows about the
+/// wire, in one app-level module (not a kit package — the contract is
+/// this product's, not the kit's). It follows `~/workspace/terrarium/
+/// api-contract.md` and design section 11.
+///
+/// Shape: the client is plain data plus pure functions. Issuing a call
+/// appends a fully built `Request` (method, URL, body, and the headers
+/// resolved at issue time) to the client's outbox; nothing here does
+/// IO. The app's pump (in app.blood, following the terminal app's
+/// pump_io pattern) takes due requests out, executes them with Blood's
+/// `http` package, and hands each `Response` back to the app's
+/// response handler. Headless tests do exactly the same minus the
+/// network: they read the outbox, assert the request's shape, and hand
+/// scripted responses to the same handler, so the screens are driven
+/// end to end without a socket.
+///
+/// Conventions, all attached here in one place as the contract asks:
+/// `Authorization: Bearer <token>` on every call except account
+/// creation and login (the token is snapshotted into the request at
+/// issue time, so a logout call carries the token it revokes even
+/// though local sign-out clears it at once), `X-App-Version` on every
+/// request, short snake_case keys, cursor pagination, and the closed
+/// error-code list with section 11's per-code retry rules.
+///
+/// The session token lives only in this struct, in memory. M1 does
+/// not persist it anywhere: sealed on-device token storage is a later
+/// milestone's Rust-bridge work (all crypto goes through the bridge),
+/// so until that lands the token is session-only and the user signs
+/// in again after the app process dies. That is deliberate, not an
+/// oversight.
+namespace terrarium
+
+/// The harness base address: one named constant in one place, as the
+/// milestone requires. This is the harness machine's tailnet address
+/// (100.123.123.77, port 8080): the device build points here, and the
+/// route that makes the harness reachable at it is Riley's decision,
+/// not something the app or this build creates. Headless work
+/// overrides nothing — the same constant is compiled in, and the
+/// scripted-response seam is what headless tests drive. Plain HTTP is
+/// the M1 local test setup; the production TLS question is out of
+/// scope for this stage (Blood's own TLS is unaudited, and
+/// `http.tls` is marked not for production).
+pub const BASE_URL: str = "http://100.123.123.77:8080"
+
+/// The app version sent as `X-App-Version` on every request; the
+/// harness's minimum-version decision reads it.
+pub const APP_VERSION: str = "0.1.0"
+
+/// The role sent with a hire while the hire flow collects only a
+/// name (the app-stage scope's M1 shape; the fuller hire flow is
+/// milestone M4). The contract requires a role or a profile template
+/// with every hire, so the app sends this plain default until the
+/// flow grows the second field.
+pub const DEFAULT_ROLE: str = "A general-purpose agent that helps with whatever its user asks."
+
+/// The device label sent at login (contract Recommendation 13): a
+/// short app-chosen label, nothing the user types, built here in one
+/// place from the app name and the platform. The host's model string
+/// is not available to shared app code (and never headless), so the
+/// platform stands in for the model until the Android host supplies
+/// one; Blood's target reports Android builds as Linux.
+pub fn device_label() -> str {
+    let os = match std.os.target_os() {
+        1u8 => "macOS",
+        2u8 => "Windows",
+        3u8 => "Web",
+        _ => "Linux",
+    }
+    std.text.concat("Terrarium on ", os)
+}
+
+/// The HTTP methods the client issues in this stage.
+@derive(Copy, Eq, Show)
+pub enum Method {
+    Get
+    Post
+}
+
+/// Which contract call a request is. The response handler branches on
+/// this, never on the URL.
+@derive(Copy, Eq, Show)
+pub enum Call {
+    CreateAccount
+    Login
+    Logout
+    ListAgents
+    HireAgent
+    ListMessages
+    SendMessage
+    StopRun
+    GetRun
+}
+
+/// One fully built request, ready to execute: the URL is absolute,
+/// the body is the encoded JSON (absent for bodyless calls), and the
+/// bearer token is the snapshot taken at issue time (absent on
+/// account creation and login, which never carry one).
+pub struct Request {
+    pub id: u64
+    pub call: Call
+    pub method: Method
+    pub url: str
+    pub body: Option<str>
+    pub bearer: Option<str>
+    /// The attempt number, 1-based: the first try is 1. The retry
+    /// rules count attempts, so the number rides the request.
+    pub attempt: u64 = 1u64
+    /// Monotonic nanoseconds before which the pump must not execute
+    /// this request; 0 means due at once. Retry delays land here.
+    pub not_before_ns: u64 = 0u64
+    /// The cursor this list request pages from, kept so the response
+    /// handler knows whether the page replaces or appends. Not sent
+    /// anywhere else; the cursor itself rides the URL.
+    pub cursor: Option<str> = .None
+    /// Handler context for the chat calls: the agent a message call
+    /// belongs to, the run a run call belongs to, and a send's
+    /// idempotency key. Not sent anywhere beyond where the URL and
+    /// body already carry them; the response handler reads them to
+    /// find the local state the call belongs to.
+    pub agent_id: str = ""
+    pub run_id: str = ""
+    pub client_key: str = ""
+}
+
+/// One executed response, as the pump reports it: the HTTP status and
+/// the body text, plus the `Retry-After` seconds when the harness
+/// sent them. Status 0 is the pump's own report that no response
+/// arrived at all (a local transport failure), which the contract
+/// folds into the `unavailable` rules; it is never a wire status.
+pub struct Response {
+    pub status: u64
+    pub body: str
+    pub retry_after_s: Option<u64> = .None
+}
+
+/// The contract's one error shape, decoded: the app branches only on
+/// `code`, never on the message text; the message is shown as-is.
+pub struct ApiError {
+    pub code: str
+    pub message: str
+}
+
+/// The closed error-code list from the contract. A code outside this
+/// list is handled like `internal` for display and logged locally.
+pub fn code_known(code: str) -> bool {
+    match code {
+        "unauthorized" => true,
+        "forbidden" => true,
+        "update_required" => true,
+        "not_found" => true,
+        "invalid" => true,
+        "conflict" => true,
+        "rate_limited" => true,
+        "maintenance" => true,
+        "unavailable" => true,
+        "internal" => true,
+        _ => false,
+    }
+}
+
+/// Whether a call is a read (the retry rules treat reads and sends
+/// differently): the two list calls and the run read are reads; the
+/// message send and the stop are sends (one automatic retry each).
+pub fn is_read(call: Call) -> bool {
+    call is .ListAgents || call is .ListMessages || call is .GetRun
+}
+
+/// What to do about a failed attempt: give up, or try again after a
+/// delay. The decision is section 11's retry table (Recommendation
+/// 4): reads get up to three attempts with short growing delays,
+/// sends get one automatic retry, `internal` gets one retry,
+/// `rate_limited` is never attempted before `Retry-After`, and
+/// `maintenance` is never retried on a timer. `attempt` is the
+/// attempt that just failed, 1-based.
+@derive(Copy, Eq, Show)
+pub enum Retry {
+    No
+    AfterMs(u64)
+}
+
+pub fn retry_decision(call: Call, code: str, attempt: u64, retry_after_s: Option<u64>) -> Retry {
+    if call is .Logout {
+        // Sign-out never waits on the network and is never retried;
+        // the local steps have already happened by the time a logout
+        // response is handled.
+        return .No
+    }
+    match code {
+        "rate_limited" => {
+            let within = if is_read(call) { attempt < 3u64 } else { attempt < 2u64 }
+            if within {
+                let wait_s = retry_after_s ?? 1u64
+                .AfterMs(wait_s * 1000u64)
+            } else {
+                .No
+            }
+        }
+        "unavailable" => {
+            if is_read(call) {
+                if attempt < 3u64 { .AfterMs(250u64 * attempt) } else { .No }
+            } else if attempt < 2u64 {
+                .AfterMs(250u64)
+            } else {
+                .No
+            }
+        }
+        "internal" => {
+            // One retry, for reads and sends alike; on a read this
+            // overrides the three-attempt budget for this code.
+            if attempt < 2u64 { .AfterMs(250u64) } else { .No }
+        }
+        _ => .No,
+    }
+}
+
+/// The client: the session token, the id counter, and the outbox of
+/// issued requests waiting for the pump. Nothing else is state; the
+/// screens' data lives in the app.
+pub struct Client {
+    /// The device token from a successful create or login. Memory
+    /// only, never written to disk (see the header: session-only in
+    /// M1, sealed storage is a later milestone's bridge work).
+    pub token: Option<str> = .None
+    priv next_id: u64 = 1u64
+    pub outbox: Vec<Request> = []
+    /// The idempotency-key source: Blood's standard seeded random
+    /// stream. The seed is a fixed constant here so headless tests
+    /// draw a deterministic key sequence; the pump reseeds it from
+    /// the operating system's random source before executing, so
+    /// real runs draw unrelated keys. A key is an idempotency
+    /// token, not a secret: uniqueness is what it needs.
+    pub rng: std.rand.Rng = std.rand.seeded(0x9E3779B97F4A7C15u64)
+}
+
+pub fn Client.new() -> Client { Client {} }
+
+/// Reseed the key stream (the pump calls this with an OS-drawn seed
+/// before executing requests; tests never call it, so their keys
+/// stay deterministic).
+pub fn Client.reseed(mut c: Client, seed: u64) {
+    c.rng = std.rand.seeded(seed)
+}
+
+/// Draw the next idempotency key: a version-4 UUID built from two
+/// words of the key stream. The key is generated once, when the
+/// message is composed; every retry of that send reuses it (the
+/// request itself is requeued unchanged, key and body alike).
+pub fn Client.next_key(mut c: Client) -> str {
+    uuid_from(c.rng.next(), c.rng.next())
+}
+
+const HEX_DIGITS: str = "0123456789abcdef"
+
+fn hex_byte(mut out: str, b: u64) {
+    out.push(HEX_DIGITS[(b / 16u64)..(b / 16u64) + 1u64])
+    out.push(HEX_DIGITS[(b % 16u64)..(b % 16u64) + 1u64])
+}
+
+fn uuid_from(hi: u64, lo: u64) -> str {
+    // Sixteen bytes, most significant first; the version (4) and
+    // variant (10xx) bits are set on bytes 6 and 8 as RFC 4122 asks.
+    let bytes: Vec<u64> = []
+    let shift = 56u64
+    while shift >= 0u64 {
+        bytes.push((hi >> shift) & 255u64)
+        if shift == 0u64 { break }
+        shift -= 8u64
+    }
+    let shift2 = 56u64
+    while shift2 >= 0u64 {
+        bytes.push((lo >> shift2) & 255u64)
+        if shift2 == 0u64 { break }
+        shift2 -= 8u64
+    }
+    bytes[6] = (bytes[6] & 15u64) | 64u64
+    bytes[8] = (bytes[8] & 63u64) | 128u64
+    let out = ""
+    for i in 0..16u64 {
+        if i == 4u64 || i == 6u64 || i == 8u64 || i == 10u64 { out.push("-") }
+        hex_byte(mut out, bytes[i])
+    }
+    out
+}
+
+/// Build a request and put it in the outbox. The bearer snapshot is
+/// taken here: calls that carry a token carry the token as it stands
+/// at issue time, and account creation and login never carry one.
+fn issue(
+    mut c: Client,
+    call: Call,
+    method: Method,
+    path: str,
+    move body: Option<str>,
+    auth: bool,
+    move cursor: Option<str>,
+    agent_id: str,
+    run_id: str,
+    client_key: str,
+) -> u64 {
+    let id = c.next_id
+    c.next_id += 1u64
+    let bearer: Option<str> = if auth { c.token.clone() } else { .None }
+    c.outbox.push(Request {
+        id,
+        call,
+        method,
+        url: std.text.concat(BASE_URL, path),
+        body: move body,
+        bearer,
+        cursor: move cursor,
+        agent_id: agent_id.clone(),
+        run_id: run_id.clone(),
+        client_key: client_key.clone(),
+    })
+    id
+}
+
+@derive(std.Json)
+struct CreateBody {
+    invite_code: str
+    email: str
+    password: str
+}
+
+@derive(std.Json)
+struct LoginBody {
+    email: str
+    password: str
+    device_label: str
+}
+
+@derive(std.Json)
+struct HireBody {
+    name: str
+    role: str
+}
+
+/// Create an account (invite-only in v1). Carries no token. The
+/// caller drops the password and the invite code from its own state
+/// when the response lands, per the contract's client rules.
+pub fn Client.create_account(mut c: Client, email: str, password: str, invite_code: str) -> u64 {
+    let body = std.json.encode(CreateBody { invite_code: invite_code.clone(), email: email.clone(), password: password.clone() })
+    issue(mut c, .CreateAccount, .Post, "/accounts", .Some(body), false, .None, "", "", "")
+}
+
+/// Log in. Carries no token and ignores any old token still stored;
+/// the new token replaces it only after login succeeds, which the
+/// response handler enforces by setting the token only on success.
+pub fn Client.login(mut c: Client, email: str, password: str) -> u64 {
+    let body = std.json.encode(LoginBody { email: email.clone(), password: password.clone(), device_label: device_label() })
+    issue(mut c, .Login, .Post, "/accounts/login", .Some(body), false, .None, "", "", "")
+}
+
+/// Log out: revoke the calling device's token. The request snapshots
+/// the token; the app clears its local copy at once and never waits
+/// for this call's outcome.
+pub fn Client.logout(mut c: Client) -> u64 {
+    issue(mut c, .Logout, .Post, "/accounts/logout", .None, true, .None, "", "", "")
+}
+
+/// One page of the agent list. `cursor` is the previous response's
+/// `next_cursor`; absent means the first page.
+pub fn Client.list_agents(mut c: Client, move cursor: Option<str>) -> u64 {
+    let path = match cursor {
+        .Some(cur) => std.text.concat("/agents?cursor=", cur),
+        .None => "/agents",
+    }
+    issue(mut c, .ListAgents, .Get, path, .None, true, move cursor, "", "", "")
+}
+
+/// Hire an agent by name, with the stage's default role (see
+/// DEFAULT_ROLE). The created agent comes back in the response.
+pub fn Client.hire(mut c: Client, name: str) -> u64 {
+    let body = std.json.encode(HireBody { name: name.clone(), role: DEFAULT_ROLE })
+    issue(mut c, .HireAgent, .Post, "/agents", .Some(body), true, .None, "", "", "")
+}
+
+@derive(std.Json)
+struct SendBody {
+    text: str
+    client_key: str
+}
+
+/// One page of an agent's session history. `cursor` is the previous
+/// page's `next_cursor` (absent for the newest page); the harness
+/// returns the page's messages in session order, newest last.
+pub fn Client.list_messages(mut c: Client, agent_id: str, move cursor: Option<str>) -> u64 {
+    let base = std.text.concat("/agents/", agent_id)
+    let path = match cursor {
+        .Some(cur) => {
+            let p = std.text.concat(base, "/messages?cursor=")
+            std.text.concat(p, cur)
+        }
+        .None => std.text.concat(base, "/messages"),
+    }
+    issue(mut c, .ListMessages, .Get, path, .None, true, move cursor, agent_id, "", "")
+}
+
+/// Send a user message to an agent. The body carries the text and
+/// the idempotency key exactly as composed; a retry of this request
+/// is the same request unchanged, so the key can never drift from
+/// the body it was generated for.
+pub fn Client.send_message(mut c: Client, agent_id: str, text: str, client_key: str) -> u64 {
+    let body = std.json.encode(SendBody { text: text.clone(), client_key: client_key.clone() })
+    let base = std.text.concat("/agents/", agent_id)
+    issue(mut c, .SendMessage, .Post, std.text.concat(base, "/messages"), .Some(body), true, .None, agent_id, "", client_key)
+}
+
+/// Ask the harness to stop a run. The run's state settles from the
+/// stream or the refetch path, never from this response alone.
+pub fn Client.stop_run(mut c: Client, run_id: str) -> u64 {
+    let base = std.text.concat("/runs/", run_id)
+    issue(mut c, .StopRun, .Post, std.text.concat(base, "/stop"), .None, true, .None, "", run_id, "")
+}
+
+/// Read one run's current state (the refetch path's first step, and
+/// the stop-settling read when the stream is down).
+pub fn Client.get_run(mut c: Client, run_id: str) -> u64 {
+    let path = std.text.concat("/runs/", run_id)
+    issue(mut c, .GetRun, .Get, path, .None, true, .None, "", run_id, "")
+}
+
+/// Take every due request out of the outbox (the pump executes
+/// these); requests still waiting out a retry delay stay queued.
+pub fn Client.take_due(mut c: Client, now_ns: u64) -> Vec<Request> {
+    let due: Vec<Request> = []
+    let waiting: Vec<Request> = []
+    for r in move std.mem.take(mut c.outbox) {
+        if r.not_before_ns <= now_ns {
+            due.push(r)
+        } else {
+            waiting.push(r)
+        }
+    }
+    c.outbox = waiting
+    due
+}
+
+/// Put a failed request back for another attempt after `delay_ms`,
+/// with its attempt count advanced. The request keeps its id, URL,
+/// body, and bearer snapshot: a retry is the same request unchanged,
+/// exactly as the contract's retry rules require.
+pub fn Client.requeue(mut c: Client, move req: Request, delay_ms: u64, now_ns: u64) {
+    req.attempt += 1u64
+    req.not_before_ns = now_ns + delay_ms * 1_000_000u64
+    c.outbox.push(move req)
+}
+
+/// How many requests are still waiting (issued, not yet completed).
+pub fn Client.pending(c: Client) -> u64 { c.outbox.len() }
+
+// ---- Response decoding ----
+//
+// All decoding goes through `std.json.Cursor` with the optional
+// accessors, so unknown fields are ignored, missing fields take the
+// plain defaults below, and a body that is not the expected shape
+// decodes to None (a local protocol failure) instead of crashing.
+
+fn field_of(c: std.json.Cursor, key: str) -> Option<std.json.Cursor> {
+    match try c.opt_field(key) {
+        .Ok(o) => o,
+        .Err(_) => .None,
+    }
+}
+
+fn str_of(c: std.json.Cursor, key: str) -> str {
+    match try c.opt_str(key) {
+        .Ok(.Some(s)) => s,
+        _ => "",
+    }
+}
+
+fn bool_of(c: std.json.Cursor, key: str) -> bool {
+    match try c.opt_bool(key) {
+        .Ok(.Some(b)) => b,
+        _ => false,
+    }
+}
+
+fn root_of(src: [u8]) -> Option<std.json.Cursor> {
+    // A body that is not a JSON object is a protocol failure, never
+    // a crash: the callers turn None into the app's plain line. The
+    // cursor borrows the caller's bytes, which outlive the parse.
+    let cur = std.json.Cursor.new(src)
+    match try cur.kind() {
+        .Ok(.Object) => .Some(cur),
+        _ => .None,
+    }
+}
+
+/// Decode the one error shape. None when the body is not that shape.
+pub fn parse_error(body: str) -> Option<ApiError> {
+    let bytes = std.bytes.of_str(body)
+    let .Some(root) = root_of(bytes.view_of()) else { return .None }
+    let .Some(err) = field_of(root, "error") else { return .None }
+    let code = str_of(err, "code")
+    if code.is_empty() { return .None }
+    .Some(ApiError { code, message: str_of(err, "message") })
+}
+
+/// What a successful create or login returns: the device token, and
+/// the account id on create (login does not return one).
+pub struct AuthOk {
+    pub device_token: str
+    pub account_id: Option<str>
+}
+
+pub fn parse_auth(body: str) -> Option<AuthOk> {
+    let bytes = std.bytes.of_str(body)
+    let .Some(root) = root_of(bytes.view_of()) else { return .None }
+    let token = str_of(root, "device_token")
+    if token.is_empty() { return .None }
+    let account_id: Option<str> = match try root.opt_str("account_id") {
+        .Ok(o) => o,
+        .Err(_) => .None,
+    }
+    .Some(AuthOk { device_token: token, account_id })
+}
+
+/// One agent, mirroring the `GET /agents` row fields exactly. The
+/// status is the wire string; mapping it to display words is the
+/// app's work (see `status_word`), so an unknown status survives to
+/// be recognised as unknown rather than being silently rewritten.
+pub struct AgentData {
+    pub id: str
+    pub name: str
+    pub role: str
+    pub status: str
+    pub preview: str
+    pub last_activity_at: str
+    pub unread: bool
+    pub needs_you: bool
+}
+
+fn agent_of(c: std.json.Cursor) -> AgentData {
+    AgentData {
+        id: str_of(c, "id"),
+        name: str_of(c, "name"),
+        role: str_of(c, "role"),
+        status: str_of(c, "status"),
+        preview: str_of(c, "preview"),
+        last_activity_at: str_of(c, "last_activity_at"),
+        unread: bool_of(c, "unread"),
+        needs_you: bool_of(c, "needs_you"),
+    }
+}
+
+/// Decode one agent object (the `POST /agents` response is the agent
+/// itself, in the list row shape).
+pub fn parse_agent(body: str) -> Option<AgentData> {
+    let bytes = std.bytes.of_str(body)
+    let .Some(root) = root_of(bytes.view_of()) else { return .None }
+    let a = agent_of(root)
+    if a.id.is_empty() { return .None }
+    .Some(a)
+}
+
+/// One feature flag's effective state for this account.
+pub struct FlagEntry {
+    pub name: str
+    pub on: bool
+}
+
+/// One page of the agent list: the agents, the flags object that
+/// rides the same response, and the cursor for the next page when
+/// the list is not finished.
+pub struct AgentPage {
+    pub agents: Vec<AgentData>
+    pub flags: Vec<FlagEntry>
+    pub next_cursor: Option<str>
+}
+
+/// The flags object that rides list and run-start responses,
+/// decoded defensively like everything else here.
+fn flags_of(root: std.json.Cursor) -> Vec<FlagEntry> {
+    let flags: Vec<FlagEntry> = []
+    if field_of(root, "flags") is .Some(fobj) {
+        let fcur = fobj
+        loop {
+            match try fcur.next_field() {
+                .Ok(.Some(f)) => {
+                    // A key that does not decode is skipped, never
+                    // replaced with an invented name.
+                    let name = match try f.key_str() {
+                        .Ok(k) => k,
+                        .Err(_) => continue,
+                    }
+                    let on = match try f.value.as_bool() {
+                        .Ok(b) => b,
+                        .Err(_) => true,
+                    }
+                    flags.push(FlagEntry { name, on })
+                }
+                _ => break,
+            }
+        }
+    }
+    flags
+}
+
+pub fn parse_agents(body: str) -> Option<AgentPage> {
+    let bytes = std.bytes.of_str(body)
+    let .Some(root) = root_of(bytes.view_of()) else { return .None }
+    let .Some(arr) = field_of(root, "agents") else { return .None }
+    let agents: Vec<AgentData> = []
+    let cur = arr
+    loop {
+        match try cur.next_elem() {
+            .Ok(.Some(elem)) => agents.push(agent_of(elem)),
+            _ => break,
+        }
+    }
+    let next_cursor: Option<str> = match try root.opt_str("next_cursor") {
+        .Ok(o) => o,
+        .Err(_) => .None,
+    }
+    .Some(AgentPage { agents, flags: flags_of(root), next_cursor })
+}
+
+// ---- Chat wire shapes (stage A2) ----
+
+fn u64_of(c: std.json.Cursor, key: str) -> Option<u64> {
+    match try c.opt_u64(key) {
+        .Ok(o) => o,
+        .Err(_) => .None,
+    }
+}
+
+fn opt_str_of(c: std.json.Cursor, key: str) -> Option<str> {
+    match try c.opt_str(key) {
+        .Ok(o) => o,
+        .Err(_) => .None,
+    }
+}
+
+/// One session message, mirroring the history endpoint's row fields
+/// exactly (`sender` is "user" or "agent" on the wire).
+pub struct MessageData {
+    pub id: str
+    pub text: str
+    pub sender: str
+    pub created_at: str
+}
+
+/// One page of session history: the messages in session order
+/// (newest last within the page) and the cursor for the next older
+/// page when one exists.
+pub struct MessagesPage {
+    pub messages: Vec<MessageData>
+    pub next_cursor: Option<str>
+}
+
+pub fn parse_messages(body: str) -> Option<MessagesPage> {
+    let bytes = std.bytes.of_str(body)
+    let .Some(root) = root_of(bytes.view_of()) else { return .None }
+    let .Some(arr) = field_of(root, "messages") else { return .None }
+    let messages: Vec<MessageData> = []
+    let cur = arr
+    loop {
+        match try cur.next_elem() {
+            .Ok(.Some(elem)) => messages.push(MessageData {
+                id: str_of(elem, "id"),
+                text: str_of(elem, "text"),
+                sender: str_of(elem, "sender"),
+                created_at: str_of(elem, "created_at"),
+            }),
+            _ => break,
+        }
+    }
+    .Some(MessagesPage { messages, next_cursor: opt_str_of(root, "next_cursor") })
+}
+
+/// What a successful send returns: the run the message started (or
+/// queued behind), its state word, the queue position when queued,
+/// and the flags object that rides every run-start response.
+pub struct SendOk {
+    pub run_id: str
+    pub status: str
+    pub queue_position: Option<u64>
+    pub flags: Vec<FlagEntry>
+}
+
+pub fn parse_send(body: str) -> Option<SendOk> {
+    let bytes = std.bytes.of_str(body)
+    let .Some(root) = root_of(bytes.view_of()) else { return .None }
+    let run_id = str_of(root, "run_id")
+    if run_id.is_empty() { return .None }
+    .Some(SendOk {
+        run_id,
+        status: str_of(root, "status"),
+        queue_position: u64_of(root, "queue_position"),
+        flags: flags_of(root),
+    })
+}
+
+/// One run's state, as `GET /runs/{id}` reports it: the state word,
+/// and for a finished run its outcome and final message id.
+pub struct RunInfo {
+    pub run_id: str
+    pub status: str
+    pub outcome: Option<str>
+    pub final_message_id: Option<str>
+}
+
+pub fn parse_run(body: str) -> Option<RunInfo> {
+    let bytes = std.bytes.of_str(body)
+    let .Some(root) = root_of(bytes.view_of()) else { return .None }
+    let status = str_of(root, "status")
+    if status.is_empty() { return .None }
+    .Some(RunInfo {
+        run_id: str_of(root, "run_id"),
+        status,
+        outcome: opt_str_of(root, "outcome"),
+        final_message_id: opt_str_of(root, "final_message_id"),
+    })
+}
+
+/// One stream event's data body, decoded per kind. Every field is
+/// optional in the struct because each kind carries only its own;
+/// the defaults are empty, and the applier treats a body that is not
+/// a JSON object as undecodable (the refetch path, never a guess).
+pub struct StreamEventData {
+    pub kind: StreamEventKind
+    pub run_id: str
+    pub status: str
+    pub text: str
+    pub line: str
+    pub code: str
+    pub message: str
+    pub final_message_id: str
+}
+
+pub fn parse_stream_data(kind: StreamEventKind, data: str) -> Option<StreamEventData> {
+    let bytes = std.bytes.of_str(data)
+    let .Some(root) = root_of(bytes.view_of()) else { return .None }
+    .Some(StreamEventData {
+        kind,
+        run_id: str_of(root, "run_id"),
+        status: str_of(root, "status"),
+        text: str_of(root, "text"),
+        line: str_of(root, "line"),
+        code: str_of(root, "code"),
+        message: str_of(root, "message"),
+        final_message_id: str_of(root, "final_message_id"),
+    })
+}
+
+// ---- Flags ----
+
+/// The day-one flag set, fixed by the contract. An absent day-one
+/// flag means ON (Riley's rule): a day-one flag only ever turns a
+/// feature off, so a response that does not carry it leaves the
+/// feature on. (Package-internal until a screen first reads a flag;
+/// the app stores flags from this stage on, per the brief.)
+priv fn flag_is_day_one(name: str) -> bool {
+    match name {
+        "cross_account_connections" => true,
+        "browser_automation" => true,
+        "host_deploy" => true,
+        _ => false,
+    }
+}
+
+/// A flag's effective state: the carried value when the response
+/// carried the flag; for an absent flag, on for a day-one flag and
+/// off for a later one (a later flag is carried from its
+/// introduction, so its absence is never read as on).
+priv fn flag_on(flags: Vec<FlagEntry>, name: str) -> bool {
+    for f in flags {
+        if f.name == name { return f.on }
+    }
+    flag_is_day_one(name)
+}
+
+// ---- Statuses and row words ----
+
+/// The display word for one of the six settled statuses (section
+/// 24). An unknown status gets no word: the row renders the name
+/// with no marker and the app notes the unknown status locally,
+/// exactly as section 11's defensive rule settles.
+pub fn status_word(status: str) -> str {
+    match status {
+        "idle" => "Idle",
+        "waking" => "Waking",
+        "working" => "Working",
+        "queued" => "Queued",
+        "stopped" => "Stopped",
+        "failed to start" => "Failed to start",
+        _ => "",
+    }
+}
+
+pub fn status_known(status: str) -> bool { !status_word(status).is_empty() }
+
+/// The failed-to-start status: its words stay in place in the error
+/// colour, and it counts as needs-you for ordering.
+pub fn status_failed(status: str) -> bool { status == "failed to start" }
+
+/// The home list's order (sections 24 and 34): needs-you agents
+/// first (a failed start counts), then most recent activity first.
+/// Applied once when a page lands; rows never move while on screen.
+pub fn agent_order(a: AgentData, b: AgentData) -> bool {
+    // True when `a` sorts before `b`.
+    let a_need = a.needs_you || status_failed(a.status)
+    let b_need = b.needs_you || status_failed(b.status)
+    if a_need != b_need { return a_need }
+    let a_t = iso_epoch_s(a.last_activity_at) ?? 0i64
+    let b_t = iso_epoch_s(b.last_activity_at) ?? 0i64
+    a_t > b_t
+}
+
+/// Sort a freshly landed page into home-list order (selection sort
+/// over moves, no copies; pages are at most 50 rows and this runs
+/// once per page). Equal keys keep their wire order: the scan takes
+/// the first row that sorts first.
+pub fn sort_agents(move agents: Vec<AgentData>) -> Vec<AgentData> {
+    let out: Vec<AgentData> = []
+    let rest = agents
+    while !rest.is_empty() {
+        let best = 0u64
+        for i in 1..rest.len() {
+            if agent_order(rest[i], rest[best]) { best = i }
+        }
+        let a = rest.remove(best) catch { std.NotFound { .. } => break }
+        out.push(move a)
+    }
+    out
+}
+
+// ---- Times ----
+//
+// The wire carries ISO 8601 UTC strings; the row wants a short
+// relative word. Parsing is a small pure function here so the row
+// mapping is deterministic and testable; the app supplies the
+// current wall time (read by the pump from `std.sys.Clock`).
+
+fn digits2(text: str, at: u64) -> Option<i64> {
+    if at + 2u64 > text.len() { return .None }
+    let a = text.byte(at)
+    let b = text.byte(at + 1u64)
+    if a < 48u8 || a > 57u8 || b < 48u8 || b > 57u8 { return .None }
+    .Some((a - 48u8).to_i64() * 10i64 + (b - 48u8).to_i64())
+}
+
+fn digits4(text: str, at: u64) -> Option<i64> {
+    let .Some(hi) = digits2(text, at) else { return .None }
+    let .Some(lo) = digits2(text, at + 2u64) else { return .None }
+    .Some(hi * 100i64 + lo)
+}
+
+/// Days from civil (Howard Hinnant's algorithm): the day number of
+/// a Gregorian date, with 1970-01-01 as day 0.
+fn days_from_civil(y0: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2i64 { y0 - 1i64 } else { y0 }
+    let era = if y >= 0i64 { y } else { y - 399i64 } / 400i64
+    let yoe = y - era * 400i64
+    let mp = if m > 2i64 { m - 3i64 } else { m + 9i64 }
+    let doy = (153i64 * mp + 2i64) / 5i64 + d - 1i64
+    let doe = yoe * 365i64 + yoe / 4i64 - yoe / 100i64 + doy
+    era * 146097i64 + doe - 719468i64
+}
+
+/// The civil date for a day number (the inverse of days_from_civil):
+/// (year, month, day).
+fn civil_from_days(z0: i64) -> (i64, i64, i64) {
+    let z = z0 + 719468i64
+    let era = if z >= 0i64 { z } else { z - 146096i64 } / 146097i64
+    let doe = z - era * 146097i64
+    let yoe = (doe - doe / 1460i64 + doe / 36524i64 - doe / 146096i64) / 365i64
+    let y = yoe + era * 400i64
+    let doy = doe - (365i64 * yoe + yoe / 4i64 - yoe / 100i64)
+    let mp = (5i64 * doy + 2i64) / 153i64
+    let d = doy - (153i64 * mp + 2i64) / 5i64 + 1i64
+    let m = if mp < 10i64 { mp + 3i64 } else { mp - 9i64 }
+    (if m <= 2i64 { y + 1i64 } else { y }, m, d)
+}
+
+/// Parse an ISO 8601 timestamp ("2026-12-30T17:04:05Z", with
+/// optional fractional seconds and a numeric offset) to epoch
+/// seconds. None when the string is not that shape.
+pub fn iso_epoch_s(text: str) -> Option<i64> {
+    if text.len() < 20u64 { return .None }
+    let .Some(year) = digits4(text, 0u64) else { return .None }
+    let .Some(month) = digits2(text, 5u64) else { return .None }
+    let .Some(day) = digits2(text, 8u64) else { return .None }
+    let .Some(hour) = digits2(text, 11u64) else { return .None }
+    let .Some(min) = digits2(text, 14u64) else { return .None }
+    let .Some(sec) = digits2(text, 17u64) else { return .None }
+    if month < 1i64 || month > 12i64 || day < 1i64 || day > 31i64 { return .None }
+    if hour > 23i64 || min > 59i64 || sec > 60i64 { return .None }
+    let days = days_from_civil(year, month, day)
+    let base = days * 86400i64 + hour * 3600i64 + min * 60i64 + sec
+    // The zone designator: 'Z', or an offset like +05:30 / -0230,
+    // possibly after fractional seconds.
+    let i = 19u64
+    if text.byte(i) == 90u8 { return .Some(base) }
+    if text.byte(i) == 46u8 {
+        // Fractional seconds: skip the digits, then read the zone.
+        let j = i + 1u64
+        while j < text.len() && text.byte(j) >= 48u8 && text.byte(j) <= 57u8 { j += 1u64 }
+        if j >= text.len() { return .None }
+        if text.byte(j) == 90u8 { return .Some(base) }
+        return offset_from(base, text, j)
+    }
+    offset_from(base, text, i)
+}
+
+fn offset_from(base: i64, text: str, at: u64) -> Option<i64> {
+    let sign = text.byte(at)
+    if sign != 43u8 && sign != 45u8 { return .None }
+    let .Some(oh) = digits2(text, at + 1u64) else { return .None }
+    let .Some(om) = (if at + 3u64 < text.len() && text.byte(at + 3u64) == 58u8 {
+        digits2(text, at + 4u64)
+    } else {
+        digits2(text, at + 3u64)
+    }) else { return .None }
+    let off = oh * 3600i64 + om * 60i64
+    if sign == 43u8 { .Some(base - off) } else { .Some(base + off) }
+}
+
+const WEEKDAYS: [str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+/// The row's short relative time for an activity timestamp, against
+/// the app's current wall time in epoch seconds: "now", "5m", "2h",
+/// the weekday inside a week ("Tue", the sections' own example),
+/// then a short date. An unreadable timestamp shows no time at all
+/// rather than a wrong one; a future timestamp (clock skew) reads
+/// as "now".
+pub fn relative_time(iso: str, now_s: i64) -> str {
+    let .Some(then) = iso_epoch_s(iso) else { return "" }
+    let diff = now_s - then
+    if diff < 60i64 { return "now" }
+    if diff < 3600i64 { return "${diff / 60i64}m" }
+    if diff < 86400i64 { return "${diff / 3600i64}h" }
+    let days = then / 86400i64
+    if diff < 7i64 * 86400i64 {
+        // 1970-01-01 was a Thursday: index 4 with Sunday at 0.
+        let wd = (days + 4i64) % 7i64
+        return WEEKDAYS[wd.to_u64()]
+    }
+    let (_, month, day) = civil_from_days(days)
+    "${MONTHS[(month - 1i64).to_u64()]} ${day}"
+}
+
+// ---- Run-event stream types and rules (stage A2) ----
+//
+// Section 11's SSE client: the durable per-run cursor, the sequence
+// decision, the backoff ladder, and the silence numbers, pinned
+// here as types and pure rules. The connection itself lives in
+// stream_io.blood (an app-level layer over `http.HttpStream`, the
+// http package's pull-based SSE reader) and the state machine that
+// applies events lives in chat.blood; both follow these rules
+// rather than re-deriving them.
+
+/// The durable per-run stream cursor (section 11): advanced in the
+/// same local write that applies an event, deleted when the run
+/// closes. `applied` is the highest sequence applied; sequences
+/// start at 1 per run.
+pub struct StreamCursor {
+    pub run_id: str
+    pub agent_id: str
+    pub account_id: str
+    pub applied: u64
+}
+
+/// The six stream event types, exactly one of the last three ending
+/// a run.
+@derive(Copy, Eq, Show)
+pub enum StreamEventKind {
+    RunStarted
+    TextDelta
+    Activity
+    RunFinished
+    RunFailed
+    RunStopped
+}
+
+priv fn stream_event_kind(name: str) -> Option<StreamEventKind> {
+    match name {
+        "run_started" => .Some(.RunStarted),
+        "text_delta" => .Some(.TextDelta),
+        "activity" => .Some(.Activity),
+        "run_finished" => .Some(.RunFinished),
+        "run_failed" => .Some(.RunFailed),
+        "run_stopped" => .Some(.RunStopped),
+        _ => .None,
+    }
+}
+
+priv fn stream_event_terminal(kind: StreamEventKind) -> bool {
+    kind is .RunFinished || kind is .RunFailed || kind is .RunStopped
+}
+
+/// What to do with an arriving event's sequence, dedupe by sequence
+/// only: the next sequence applies, an older one is dropped, and a
+/// gap closes the stream and reconnects (or takes the refetch path).
+@derive(Copy, Eq, Show)
+pub enum SeqDecision {
+    Apply
+    Duplicate
+    Gap
+}
+
+priv fn seq_decision(applied: u64, seq: u64) -> SeqDecision {
+    if seq == applied + 1u64 {
+        .Apply
+    } else if seq <= applied {
+        .Duplicate
+    } else {
+        .Gap
+    }
+}
+
+/// The reconnect backoff ladder in seconds: 1, 2, 4, 8, 15, then a
+/// 30-second cap (jitter of ±25% is applied at connect time in A2;
+/// the ladder itself is exact). The step resets after 30 seconds of
+/// stable connection.
+priv fn backoff_s(step: u64) -> u64 {
+    match step {
+        0u64 => 1u64,
+        1u64 => 2u64,
+        2u64 => 4u64,
+        3u64 => 8u64,
+        4u64 => 15u64,
+        _ => 30u64,
+    }
+}
+
+/// Silence after which an open stream counts as dead: the harness
+/// heartbeats every 15 seconds, and 45 seconds of silence is dead.
+pub const STREAM_SILENCE_S: u64 = 45u64
+
+/// Stable-connection time after which the backoff step resets.
+pub const STREAM_STABLE_S: u64 = 30u64
+
+/// The stream client's state for one open run, as A2 will keep it.
+pub struct StreamState {
+    pub cursor: Option<StreamCursor> = .None
+    pub backoff_step: u64 = 0u64
+    /// Wall time (epoch seconds) of the last event or heartbeat.
+    pub last_heard_s: i64 = 0i64
+    pub open: bool = false
+}

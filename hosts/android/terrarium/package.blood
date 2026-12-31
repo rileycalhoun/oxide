@@ -1,0 +1,53 @@
+/// Android BloodView host package for the Terrarium app: a sibling of the
+/// terminal's NativeActivity package (hosts/android/package.blood). The
+/// vendored Blood v0.0.28 C host is copied into this package (android/
+/// plus the ui_*.h headers, byte-identical to hosts/android's copy —
+/// see hosts/android/VENDORED.md) because Blood compiles only a
+/// package's own regular files: c_sources may not leave the package,
+/// may not enter a nested package's tree, and may not be symlinks, so
+/// two app packages cannot share one vendored tree. The terminal
+/// package stays untouched. View mode: no
+/// bootstrap_android.c (the View registers the Vulkan renderer itself),
+/// -DBLOOD_ANDROID_VIEW, and JNI_OnLoad exported so Android's loader
+/// registers the BloodView natives when the library loads — the embedding
+/// that presents Blood's native platform editor (the multiline composer's
+/// input path).
+Package {
+    name: "terrarium.android"
+    version: "0.1.0"
+    entry: "terrarium.android.main"
+    deps: [
+        Dep { name: "terrarium", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "oxide.app" }
+        Dep { name: "oxide.nav" }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "ui.android", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.doc", source: .Blood }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+    ]
+    ffi: .Some { value: Ffi {
+        symbols: [
+            "blood_android_open",
+            "blood_android_close",
+            "blood_android_event",
+            "blood_android_snapshot",
+            "blood_android_editor",
+            "JNI_OnLoad",
+            "blood_android_register_view",
+        ]
+        common: Link {
+            c_sources: [
+                "android/host/native_activity.c",
+                "android/host/vulkan_android.c",
+                "android/host/vulkan_text_android.c",
+                "android/host/text_android.c",
+                "android/host/text_atlas_android.c",
+            ]
+            include_dirs: ["android", "."]
+            c_flags: ["-std=c23", "-DBLOOD_ANDROID_VIEW"]
+            libs: ["android", "log", "m", "dl"]
+        }
+    } }
+}

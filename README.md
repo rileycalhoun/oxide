@@ -54,8 +54,10 @@ packaging tooling.
 | oxide.conncard | pkg/oxide.conncard | Kit Connection request card component: section 29's card in two forms — a pending request showing only the requesting agent's name, handle, and note, the user's agent it asks to connect to, and Accept, Decline, and Block buttons; and an existing connection with the standing line "Messages you already have stay in this agent's history." and Remove; every action delivers the caller's own message, caller owns the connection state |
 | oxide.nav | pkg/oxide.nav | Kit Navigation component: a caller-owned screen stack over the single-window runtime — push, pop (a no-op at the root), reset, and deep entry that lands on a named screen over the root (a push tap opens one agent's session, section 28); host Back is bound only while the stack can pop, so Back at the root stays the host's; nav owns no content, screens are the app's own values |
 | terminal | apps/terminal | Modern terminal app built on ui.terminal.PaneState, tabs, recursive split panes, palette, settings, configurable keybindings, shell integration, selection/copy/paste, search, IME |
+| terrarium | apps/terrarium | Terrarium app (M1): the named-agent client for the Terrarium harness — an oxide.app application over an oxide.nav stack with sign-in (login and invite-only account creation, the total minimum-version block), the agent list home screen (oxide.appbar, oxide.list of oxide.agentrow rows, hire dialog, sign-out), the chat screen (oxide.msglist history with cursor paging, oxide.streamtext live replies, oxide.activity rows, the multiline oxide.composer with its Stop morph, oxide.statusline for connection and send states), and an app-level harness client layer (client.blood) modelling the API contract's requests, cursor pagination, flags, and closed error-code behaviour over Blood's http package, testable headlessly through a scripted-response seam; run events stream over a dedicated SSE layer (stream_io.blood, on http's HttpStream/SseParser) pumped outside update and applied through a state method, with per-run durable cursors, Last-Event-ID reconnects, sequence dedupe and gap refetch, and the section 11 backoff ladder; the Android build (hosts/android/terrarium) embeds it in a BloodView host so the composer uses Blood's native platform editor |
+| terrarium.android | hosts/android/terrarium | Terrarium app's Android entry: BloodView (View mode) embedding of the vendored host with the native-editor bridge for the multiline composer; builds build/android/oxide-terrarium-debug.apk via build-android-terrarium |
 | terminal.android | hosts/android | Android NativeActivity entry, vendored Blood Android C host, Kotlin Activity/View host, narrow JNI bridge |
-| oxide.tool | tools/oxide | Blood-written CLI: test, build-android, build-mac, run-linux |
+| oxide.tool | tools/oxide | Blood-written CLI: test, build-android, build-android-terrarium, build-mac, run-linux |
 
 Workspace manifests pin Blood through package.lock and workspace.blood (Blood v0.0.28 release
 packages; compiler checked with blood 0.0.28). All new source files carry Apache-2.0 SPDX headers.
@@ -139,6 +141,7 @@ oxide/
 ├── pkg/oxide.app/               # app runtime, commands/effects, host contract
 ├── pkg/oxide.test/              # deterministic headless harness
 ├── apps/terminal/               # terminal app + tests
+├── apps/terrarium/              # Terrarium app (M1) + tests
 ├── hosts/android/               # Kotlin host, JNI/C bridge, vendored Blood Android host, manifest
 ├── tools/oxide/                 # Blood build/test/package CLI
 ├── docs/                        # GitHub Pages source

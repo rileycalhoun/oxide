@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// Terrarium entry point: native single-window runtime over the
+/// oxide kit, mirroring the terminal app's entry structure. The
+/// Android entry (hosts/android/terrarium/main.blood, package terrarium.android)
+/// follows the same pattern over the vendored BloodView host; this
+/// entry is the desktop and headless one.
+///
+/// The provide stack wires the harness client's transports: Blood's
+/// `http` ClientFetch layer (single-hop, buffered) for the
+/// request/response calls, and the app's own StreamIo layer
+/// (stream_io.blood, over `http.HttpStream` and the SSE parser) for
+/// the run-event stream. The stream layer's needs sit under it:
+/// `http.TlsNone` (the stream is cleartext-local in M1; it never
+/// dials TLS), the host's Net/Poll/Clock/Random through the granular
+/// `std.sys.*.Live` layers (the whole-machine `std.sys.Host` layer is
+/// reserved for program roots, and the Android entry package depends
+/// on this one — the same reason main declares its `needs` openly,
+/// as the terminal's desktop main does), DNS through
+/// `http.DnsLookup`, and the task pool `HttpStream`'s reader runs
+/// on. Both transports use the M1 local policy of
+/// plain HTTP to private addresses, because the harness runs on
+/// localhost or the local network in this milestone. The
+/// production TLS question is out of scope for this stage and
+/// returns with its own decision; Blood's fail-closed defaults
+/// return with it.
+namespace terrarium
+
+pub const VERSION: str = "0.1.0"
+
+fn fetch_config() -> http.ClientFetchConfig {
+    http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+}
+
+pub fn main() -> u8 needs {
+    tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots,
+    http.HostLookup, http.Client, http.ClientFetchCtrl, http.Tls, std.tasks.Tasks, StreamIo, ui.WindowHost,
+} {
+    provide { tls.Unaudited } {
+        provide {
+            std.sys.Net.Live,
+            std.sys.Poll.Live,
+            std.sys.Clock.Live,
+            std.sys.Random.Live,
+            std.sys.Dns.Live,
+            std.sys.TlsRoots.Live,
+            http.DnsLookup,
+            http.ClientFetch(fetch_config()),
+            http.TlsNone,
+            std.tasks.Tasks = std.tasks.PoolTasks,
+            StreamIoLive,
+            ui.WindowHost,
+        } {
+            let app = TerrariumApp.new()
+            let launch = oxide.app.Launch {
+                title: "Terrarium",
+                width: 420.0,
+                height: 800.0,
+                min_width: 320.0,
+                min_height: 480.0,
+                capacity: 256u64,
+                appearance: .Dark,
+                tabbed: false,
+            }
+            oxide.app.run(launch, move app, .Some(Msg.Boot),
+                |mut s, mut sh| { let _ = sh; s.pump_client(); s.pump_stream() })
+        }
+    }
+}

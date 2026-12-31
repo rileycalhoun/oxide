@@ -22,12 +22,25 @@ NativeActivity host and a small JNI bridge. Kotlin is never used for terminal/ap
   checkInputConnectionProxy so InputMethodManager treats it as the served editor.
 - hosts/android/android/host/oxide_jni_bridge.c — JNI array/string lifting and event injection into
   Blood's Android host ABI; no app logic.
-- hosts/android/android/host/native_activity.c + siblings — vendored Blood v0.0.22 C23 Android
+- hosts/android/android/host/native_activity.c + siblings — vendored Blood v0.0.28 C23 Android
   host (surface/ANativeWindow lifetime, AInputQueue, Choreographer, Vulkan renderer/text atlas,
   fonts/images host hooks), with appended C helpers for the Kotlin JNI bridge. See
   hosts/android/VENDORED.md.
-- hosts/android/ui_icons.h + other ui host ABI headers — vendored Blood v0.0.22 headers used by
+- hosts/android/ui_icons.h + other ui host ABI headers — vendored Blood v0.0.28 headers used by
   the C host.
+- hosts/android/java/org/bloodlang/ui/ — vendored Blood v0.0.28 Java host classes (BloodView,
+  BloodEditor, BloodAccessibility) for the BloodView embedding path; the Terrarium app builds
+  on these, the terminal's NativeActivity host does not use them.
+- hosts/android/terrarium/ — the Terrarium app's Android package (package terrarium.android):
+  main.blood is the BloodView-mode entry (exports blood_android_open/close/event/snapshot plus
+  blood_android_editor and JNI_OnLoad, pre-routes the native editor events to an entry-owned
+  ui.android.Editor bridged to the app's composer draft, presents on tick via
+  step/overlay/show, and reports REQ_BACK while the nav stack can pop), with its own
+  byte-identical copy of the vendored C host (see VENDORED.md for why it cannot be shared).
+  Its thin Kotlin host is hosts/android/kotlin/com/rileycalhoun/oxide/terrarium/MainActivity.kt
+  (loads the library, hosts one BloodView edge-to-edge; no app logic), and its manifest is
+  hosts/android/AndroidManifestTerrarium.xml (package com.rileycalhoun.terrarium; predictive
+  back stays enabled, unlike the terminal manifest).
 - hosts/android/AndroidManifest.xml — uses Theme.Material.NoActionBar (never Fullscreen) so
   Android draws the native status bar; enables edge-to-edge layout explicitly in MainActivity.
 - hosts/android/main.blood — Blood Android entry: exports blood_android_open/close/event/snapshot,
@@ -102,8 +115,11 @@ Blood C23 NativeActivity host (vendored) -> Vulkan/ANativeWindow
   the OXIDE_CONFIG/terminal.conf config file yet.
 - Accessibility basics: window decor content description and JNI-bridged announcements to the
   Kotlin decor view; full Android accessibility node projection is a known gap in the
-  NativeActivity C host stub. Blood v0.0.22 also adds an optional Java BloodView/accessibility
-  path, which this slice does not yet adopt.
+  NativeActivity C host stub. Blood v0.0.28's Java BloodView/accessibility path (with the
+  native editor overlay) is vendored under hosts/android/java/, and the Terrarium app
+  adopts it: its APK (build-android-terrarium) compiles those classes in and its entry
+  forwards runtime announcements to the host queue; the terminal slice still does not
+  adopt it.
 - IME: the focus View supplies an InputConnection that forwards composing/preedit/commit/delete/key
   operations through the JNI bridge. The pipeline is covered by Blood headless tests through
   ui.Input.Commit/Preedit; prior physical-device tests confirmed basic terminal typing. The
@@ -117,6 +133,5 @@ Blood C23 NativeActivity host (vendored) -> Vulkan/ANativeWindow
 
 The APK bundles classes.dex (Kotlin host + kotlin-stdlib) and lib/arm64-v8a/liboxide_terminal.so
 (Blood cdylib + vendored host + pty.c). See [Building](building.html) for exact env variables and
-the Blood CLI command. The vendored C host and headers are still the Blood v0.0.22 copies
-documented in hosts/android/VENDORED.md; the workspace now pins Blood v0.0.28 packages, so
-re-vendor and re-verify the Android host before the next Android build.
+the Blood CLI command. The vendored C host and headers are the Blood v0.0.28 copies
+documented in hosts/android/VENDORED.md.

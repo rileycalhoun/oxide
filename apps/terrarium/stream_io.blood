@@ -1,0 +1,266 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// The stream transport: an app-level service holding the one open
+/// run-event stream, so the app's state machine (chat.blood) never
+/// touches a socket handle.
+///
+/// Why this shape: Blood's `http` package offers two streaming
+/// surfaces. `http.Client.Reactor` (and `Client.Live` over it) hands
+/// out a linear `BodyHandle` per open response — the same ownership
+/// problem as below, with a reactor hub in between. The package's
+/// purpose-built SSE reader is `http.HttpStream` with
+/// `http.SseParser`: a pull-based stream where each `next_sse` call
+/// returns one decoded event, reports an idle timeout as a
+/// recoverable error (the stream and parser stay usable), returns
+/// None at end of body, and consumes heartbeat comment lines
+/// silently (they still count in `bytes_read`, which is how the
+/// poll reports "heard" for the 45-second silence rule). That is
+/// exactly the contract's stream, so the transport is built on it.
+///
+/// `HttpStream` is a linear value: app state cannot hold it (the
+/// kit's pattern keeps IO handles behind services, plain data in
+/// state). The layer below holds the stream and its parser in a
+/// mutex-guarded slot, the pattern `http`'s own layers use for
+/// their state. The app drives it from `pump_stream`: open for the
+/// run it wants, poll for decoded events, close when it wants none.
+/// All sequencing rules (cursor, dedupe, backoff, silence) live in
+/// the app's state machine, not here; this layer only moves bytes.
+namespace terrarium
+
+/// Where the transport stands, as one poll reports it.
+@derive(Copy, Eq, Show)
+pub enum StreamLink {
+    /// No stream is open.
+    Down
+    /// A stream is open and usable.
+    Open
+    /// The stream reached its end (the body finished). The slot is
+    /// empty again; whether that is a failure is the caller's call
+    /// (a snapshot-style harness ends every batch this way).
+    Ended
+    /// The stream failed (transport or protocol). The slot is
+    /// empty again.
+    Failed
+}
+
+/// One decoded SSE event, as the wire carried it: the event name,
+/// the data body (JSON, still encoded), and the raw id field.
+pub struct RawStreamEvent {
+    pub name: str
+    pub data: str
+    pub id: str
+}
+
+/// One poll's yield: the link state after polling, the events that
+/// arrived (in wire order), and whether any bytes arrived at all
+/// since the previous poll (events or heartbeats — the silence
+/// rule's "heard").
+pub struct StreamPoll {
+    pub link: StreamLink
+    pub events: Vec<RawStreamEvent> = []
+    pub heard: bool = false
+}
+
+/// The stream transport service. One stream at a time: the app
+/// follows one run's stream (the open chat's current run), so one
+/// slot is the whole design.
+pub service StreamIo {
+    /// Open a stream for `url` with the bearer token and the
+    /// `Last-Event-ID` resume point, tagged with the run id it
+    /// belongs to. Returns the HTTP status (200 on success), or 0
+    /// when no response arrived at all. Any stream already open is
+    /// closed first. A non-200 status leaves the slot empty.
+    fn open(url: str, bearer: str, last_event_id: u64, tag: str) -> u64
+    /// The tag of the stream currently open, if any.
+    fn current() -> Option<str>
+    /// Pull the events that have arrived. Never blocks longer than
+    /// one idle slice of the stream's timeout.
+    fn poll() -> StreamPoll
+    /// Close the open stream, if any.
+    fn close()
+}
+
+/// The slot's contents: the stream and its parser, the tag of the
+/// run the stream belongs to, and the byte count at the last poll
+/// (the heard comparison).
+struct StreamSlot {
+    stream: Option<http.HttpStream> = .None
+    parser: Option<http.SseParser> = .None
+    tag: str = ""
+    last_bytes: u64 = 0u64
+}
+
+pub layer StreamIoLive: StreamIo needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.tasks.Tasks } {
+    let store: std.sync.Mutex<StreamSlot> = std.sync.Mutex.new<StreamSlot>(StreamSlot {})
+    defer stream_slot_shutdown(move store)
+
+    fn open(url: str, bearer: str, last_event_id: u64, tag: str) -> u64 {
+        stream_open(store, url, bearer, last_event_id, tag)
+    }
+
+    fn current() -> Option<str> {
+        std.sync.Mutex.with<StreamSlot, Option<str>>(store, |mut st: StreamSlot| -> Option<str> {
+            match st.stream {
+                .Some(_) => .Some(st.tag.clone()),
+                .None => .None,
+            }
+        })
+    }
+
+    fn poll() -> StreamPoll {
+        stream_poll(store)
+    }
+
+    fn close() {
+        stream_close_slot(store)
+    }
+}
+
+fn stream_slot_shutdown(move store: std.sync.Mutex<StreamSlot>) needs { http.Tls, std.sys.Net, std.sys.Poll } {
+    let st = std.sync.Mutex.into_inner<StreamSlot>(move store)
+    let StreamSlot { stream, .. } = st
+    match move stream {
+        .Some(s) => http.HttpStream.close(move s),
+        .None => {}
+    }
+}
+
+fn stream_close_slot(store: std.sync.Mutex<StreamSlot>) needs { http.Tls, std.sys.Net, std.sys.Poll } {
+    std.sync.Mutex.with<StreamSlot, ()>(store, |mut st: StreamSlot| -> () {
+        let taken = std.mem.replace(mut st.stream, .None)
+        match move taken {
+            .Some(s) => http.HttpStream.close(move s),
+            .None => {}
+        }
+        st.parser = .None
+        st.tag = ""
+        st.last_bytes = 0u64
+    })
+}
+
+/// Whether a stream error is the recoverable idle timeout: the
+/// read window elapsed with no data, and the stream and parser
+/// stay usable for the next poll.
+fn is_idle_timeout(e: http.ClientError) -> bool {
+    match e {
+        http.ClientError.Request { kind, .. } => match kind {
+            http.RequestError.Timeout { phase } => phase is http.TimeoutPhase.Idle,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+fn stream_open(
+    store: std.sync.Mutex<StreamSlot>,
+    url: str,
+    bearer: str,
+    last_event_id: u64,
+    tag: str,
+) -> u64 needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } {
+    stream_close_slot(store)
+    let id_text = ""
+    id_text.push_u64(last_event_id)
+    let base = http.ClientRequest.get(url)
+    let with_id = base.with_header("Last-Event-ID", id_text) catch { http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => return 0u64 }
+    let authed = with_id.with_bearer(bearer) catch { http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => return 0u64 }
+    let req = authed.with_timeout(http.ClientTimeout {
+        connect_ms: 10_000u64,
+        headers_ms: 15_000u64,
+        total_ms: 0u64,
+        idle_ms: 50u64,
+    })
+    let config = http.StreamConfig { allow_http: true, allow_private_ips: true }
+    let stream = http.HttpStream.open(req, config) catch { http.ClientError.Request { .. } => return 0u64, http.ClientError.Response { .. } => return 0u64 }
+    let status = http.HttpStream.status(stream).to_u64()
+    if status != 200u64 {
+        http.HttpStream.close(move stream)
+        return status
+    }
+    std.sync.Mutex.with<StreamSlot, ()>(store, |mut st: StreamSlot| -> () {
+        let old = std.mem.replace(mut st.stream, .Some(move stream))
+        match move old {
+            .Some(s) => http.HttpStream.close(move s),
+            .None => {}
+        }
+        st.parser = .Some(http.SseParser.new())
+        st.tag = tag.clone()
+        st.last_bytes = 0u64
+    })
+    status
+}
+
+/// The yield of one drain of the open stream (see `stream_poll`).
+struct Drain {
+    link: StreamLink
+    events: Vec<RawStreamEvent>
+    heard: bool
+    bytes: u64
+    stream: Option<http.HttpStream>
+    parser: Option<http.SseParser>
+}
+
+/// Pull from the stream until it runs dry for one idle slice, ends,
+/// or fails. The stream and parser come back in the result while
+/// the link is open; on an end or a failure the stream is closed
+/// here and the result carries neither.
+fn drain_stream(move stream: http.HttpStream, move parser: http.SseParser, last_bytes: u64) -> Drain
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let events: Vec<RawStreamEvent> = []
+    let link = StreamLink.Open
+    let heard = http.HttpStream.bytes_read(stream) != last_bytes
+    // A bounded number of pulls per drain: buffered events come
+    // back at once, and the loop stops at the first idle slice, so
+    // one drain costs at most one idle wait (50 ms) plus the
+    // parsing of what already arrived.
+    let pulls = 0u64
+    loop {
+        if pulls >= 16u64 { break }
+        pulls += 1u64
+        match try http.HttpStream.next_sse(mut stream, mut parser) {
+            .Ok(.Some(ev)) => {
+                events.push(RawStreamEvent { name: ev.event, data: ev.data, id: ev.id })
+            }
+            .Ok(.None) => {
+                link = .Ended
+                break
+            }
+            .Err(e) => {
+                if !is_idle_timeout(e) { link = .Failed }
+                break
+            }
+        }
+    }
+    let bytes = http.HttpStream.bytes_read(stream)
+    let heard_now = heard || !events.is_empty() || bytes != last_bytes
+    if link is .Open {
+        Drain { link, events, heard: heard_now, bytes, stream: .Some(move stream), parser: .Some(move parser) }
+    } else {
+        http.HttpStream.close(move stream)
+        Drain { link, events, heard: heard_now, bytes, stream: .None, parser: .None }
+    }
+}
+
+fn stream_poll(store: std.sync.Mutex<StreamSlot>) -> StreamPoll
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    std.sync.Mutex.with<StreamSlot, StreamPoll>(store, |mut st: StreamSlot| -> StreamPoll {
+        let taken = std.mem.replace(mut st.stream, .None)
+        let .Some(stream) = taken else { return StreamPoll { link: .Down } }
+        let taken_parser = std.mem.replace(mut st.parser, .None)
+        let .Some(parser) = taken_parser else {
+            // A stream without its parser is a broken slot; close
+            // it and report the failure rather than guessing.
+            http.HttpStream.close(move stream)
+            return StreamPoll { link: .Failed }
+        }
+        let d = drain_stream(move stream, move parser, st.last_bytes)
+        st.last_bytes = d.bytes
+        let old = std.mem.replace(mut st.stream, d.stream)
+        match move old {
+            .Some(s) => http.HttpStream.close(move s),
+            .None => {}
+        }
+        st.parser = d.parser
+        StreamPoll { link: d.link, events: d.events, heard: d.heard }
+    })
+}

@@ -1,5 +1,5 @@
 /// Android host package: thin Kotlin Activity/View layer bridged by JNI/C to the Blood terminal
-/// runtime. The C23 host and headers are vendored from Blood v0.0.22 per pkg/ui/android docs.
+/// runtime. The C23 host and headers are vendored from Blood v0.0.28 per pkg/ui/android docs.
 Package {
     name: "terminal.android"
     version: "0.1.0"

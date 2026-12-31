@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Riley Calhoun
 /// Blood-native build/test/package CLI for Oxide terminal slice 1.
-/// Commands: test, build-mac, build-android, run-linux, help, version.
+/// Commands: test, build-mac, build-android, build-android-terrarium, run-linux, help, version.
 namespace oxide.tool
 
 const VERSION: str = "0.1.0"
@@ -212,6 +212,44 @@ fn cmd_build_mac(release: bool) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.P
 fn cmd_build_android(release: bool) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
 {
+    let kt: Vec<str> = Vec.with_capacity<str>(2u64)
+    kt.push("hosts/android/kotlin/com/rileycalhoun/oxide/terminal/MainActivity.kt")
+    kt.push("hosts/android/kotlin/com/rileycalhoun/oxide/terminal/TerminalInputView.kt")
+    let java: Vec<str> = Vec.with_capacity<str>(0u64)
+    build_android_apk(release, "terminal.android.main", "liboxide_terminal.so", "terminal",
+        kt, java, "hosts/android/AndroidManifest.xml", "oxide-terminal-debug.apk")
+}
+
+fn cmd_build_android_terrarium(release: bool) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+{
+    let kt: Vec<str> = Vec.with_capacity<str>(1u64)
+    kt.push("hosts/android/kotlin/com/rileycalhoun/oxide/terrarium/MainActivity.kt")
+    let java: Vec<str> = Vec.with_capacity<str>(3u64)
+    java.push("hosts/android/java/org/bloodlang/ui/BloodView.java")
+    java.push("hosts/android/java/org/bloodlang/ui/BloodEditor.java")
+    java.push("hosts/android/java/org/bloodlang/ui/BloodAccessibility.java")
+    build_android_apk(release, "terrarium.android.main", "liboxide_terrarium.so", "terrarium",
+        kt, java, "hosts/android/AndroidManifestTerrarium.xml", "oxide-terrarium-debug.apk")
+}
+
+/// The one Android APK pipeline behind build-android and
+/// build-android-terrarium: Blood cdylib, host sources to dex,
+/// manifest link, stage, align, debug-sign, verify. The commands
+/// differ only in the values above; per-app intermediates live under
+/// build/android/<slug>/ so the two apps' classes never mix, while
+/// the cdylib, the debug keystore and the finished APK stay at
+/// build/android/ as before.
+fn build_android_apk(
+    release: bool,
+    entry: str,
+    lib: str,
+    slug: str,
+    kt_files: Vec<str>,
+    java_files: Vec<str>,
+    manifest: str,
+    apk_name: str,
+) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let b = blood_bin()
     let bt = find_android_build_tools()
     let android_jar = find_android_jar()
@@ -228,37 +266,65 @@ fn cmd_build_android(release: bool) -> u8
         err("oxide: set KOTLIN_STDLIB_JAR to kotlin-stdlib.jar (required for Kotlin dex/compile)")
         return 2u8
     }
-    mkdir("build/android/classes")
-    mkdir("build/android/dex")
-    mkdir("build/android/apk")
-    mkdir("build/android/apk/stage/lib/arm64-v8a")
+    let root = std.text.concat("build/android/", slug)
+    let classes_dir = std.text.concat(root, "/classes")
+    let dex_dir = std.text.concat(root, "/dex")
+    let stage_dir = std.text.concat(root, "/apk/stage")
+    let classes_jar = std.text.concat(root, "/classes.jar")
+    let aligned_apk = std.text.concat(root, "/app-aligned.apk")
+    let so_path = std.text.concat("build/android/", lib)
+    let staged_so = std.text.concat("lib/arm64-v8a/", lib)
+    let out_apk = std.text.concat("build/android/", apk_name)
+    mkdir(classes_dir)
+    mkdir(dex_dir)
+    mkdir(std.text.concat(root, "/apk"))
+    mkdir(std.text.concat(stage_dir, "/lib/arm64-v8a"))
 
-    // 1. Build the Blood cdylib (Android ARM64 NativeActivity host + terminal app).
+    // 1. Build the Blood cdylib for the app's Android entry.
     let v: Vec<str> = Vec.with_capacity<str>(10u64)
     v.push(b.clone())
     v.push("build")
     if !release { v.push("--dev") }
-    v.push("terminal.android.main")
+    v.push(entry.clone())
     v.push("--emit")
     v.push("cdylib")
     v.push("--target")
     v.push("android-arm64")
     v.push("-o")
-    v.push("build/android/liboxide_terminal.so")
+    v.push(so_path.clone())
     if !run(v, "", true) { return 1u8 }
 
-    // 2. Compile the Kotlin host glue to classes.
+    // 2a. Compile any Java host sources with javac first: kotlinc
+    // resolves Java classes from bytecode but does not emit it, so the
+    // Java classes must already be in the classes dir (and on the
+    // Kotlin classpath) when the Kotlin host glue compiles.
+    if java_files.len() > 0u64 {
+        let jcv: Vec<str> = Vec.with_capacity<str>(8u64)
+        jcv.push(exe("javac"))
+        jcv.push("-classpath")
+        jcv.push(android_jar.clone())
+        jcv.push("-d")
+        jcv.push(classes_dir.clone())
+        for f in java_files { jcv.push(f.clone()) }
+        if !run(jcv, "", true) { return 1u8 }
+    }
+
+    // 2b. Compile the Kotlin host glue to classes.
     let kotlinc = env_or("KOTLINC", "")
-    let kt_files = ["hosts/android/kotlin/com/rileycalhoun/oxide/terminal/MainActivity.kt", "hosts/android/kotlin/com/rileycalhoun/oxide/terminal/TerminalInputView.kt"]
+    let kt_cp = if java_files.len() > 0u64 {
+        std.text.concat(std.text.concat(stdlib, std.text.concat(":", android_jar)), std.text.concat(":", classes_dir))
+    } else {
+        std.text.concat(stdlib, std.text.concat(":", android_jar))
+    }
     let compiled = if kotlinc.len() > 0u64 {
         let kv: Vec<str> = Vec.with_capacity<str>(12u64)
         kv.push(kotlinc.clone())
         kv.push("-no-stdlib")
         kv.push("-no-reflect")
         kv.push("-classpath")
-        kv.push(std.text.concat(stdlib, std.text.concat(":", android_jar)))
+        kv.push(kt_cp.clone())
         kv.push("-d")
-        kv.push("build/android/classes")
+        kv.push(classes_dir.clone())
         for f in kt_files { kv.push(f.clone()) }
         run(kv, "", true)
     } else {
@@ -275,9 +341,9 @@ fn cmd_build_android(release: bool) -> u8
         jv.push("-no-stdlib")
         jv.push("-no-reflect")
         jv.push("-classpath")
-        jv.push(std.text.concat(stdlib, std.text.concat(":", android_jar)))
+        jv.push(kt_cp.clone())
         jv.push("-d")
-        jv.push("build/android/classes")
+        jv.push(classes_dir.clone())
         for f in kt_files { jv.push(f.clone()) }
         run(jv, "", true)
     }
@@ -288,9 +354,9 @@ fn cmd_build_android(release: bool) -> u8
     let jv2: Vec<str> = Vec.with_capacity<str>(8u64)
     jv2.push(jar_self.clone())
     jv2.push("cf")
-    jv2.push("build/android/classes.jar")
+    jv2.push(classes_jar.clone())
     jv2.push("-C")
-    jv2.push("build/android/classes")
+    jv2.push(classes_dir.clone())
     jv2.push(".")
     if !run(jv2, "", true) { return 1u8 }
     let dv: Vec<str> = Vec.with_capacity<str>(10u64)
@@ -300,8 +366,8 @@ fn cmd_build_android(release: bool) -> u8
     dv.push("--min-api")
     dv.push("28")
     dv.push("--output")
-    dv.push("build/android/dex")
-    dv.push("build/android/classes.jar")
+    dv.push(dex_dir.clone())
+    dv.push(classes_jar.clone())
     dv.push(stdlib.clone())
     if !run(dv, "", false) { return 1u8 }
 
@@ -310,32 +376,32 @@ fn cmd_build_android(release: bool) -> u8
     av.push(aapt2.clone())
     av.push("link")
     av.push("--manifest")
-    av.push("hosts/android/AndroidManifest.xml")
+    av.push(manifest.clone())
     av.push("-I")
     av.push(android_jar.clone())
     av.push("-o")
-    av.push("build/android/apk/stage/app.apk")
+    av.push(std.text.concat(stage_dir, "/app.apk"))
     if !run(av, "", false) { return 1u8 }
     // Copy stage artifacts with simple byte copy via Fs.
-    let dex_ok: bool = try { let d = std.sys.Fs.read("build/android/dex/classes.dex")?; std.sys.Fs.write("build/android/apk/stage/classes.dex", d)?; true } catch { _ => false }
-    if !dex_ok { err("oxide: failed to stage classes.dex"); return 1u8 }
-    let so_ok: bool = try { let d = std.sys.Fs.read("build/android/liboxide_terminal.so")?; std.sys.Fs.write("build/android/apk/stage/lib/arm64-v8a/liboxide_terminal.so", d)?; true } catch { _ => false }
-    if !so_ok { err("oxide: failed to stage native library"); return 1u8 }
+    let dex_ok: bool = try { let d = std.sys.Fs.read(std.text.concat(dex_dir, "/classes.dex"))?; std.sys.Fs.write(std.text.concat(stage_dir, "/classes.dex"), d)?; true } catch { e => { err(std.text.concat("oxide: failed to stage classes.dex: ", std.text.show(e))); false } }
+    if !dex_ok { return 1u8 }
+    let so_ok: bool = try { let d = std.sys.Fs.read(so_path)?; std.sys.Fs.write(std.text.concat(stage_dir, std.text.concat("/", staged_so)), d)?; true } catch { e => { err(std.text.concat("oxide: failed to stage native library: ", std.text.show(e))); false } }
+    if !so_ok { return 1u8 }
     let jv3: Vec<str> = Vec.with_capacity<str>(8u64)
     jv3.push(jar_self.clone())
     jv3.push("u0f")
     jv3.push("app.apk")
     jv3.push("classes.dex")
-    jv3.push("lib/arm64-v8a/liboxide_terminal.so")
-    if !run(jv3, "build/android/apk/stage", false) { return 1u8 }
+    jv3.push(staged_so.clone())
+    if !run(jv3, stage_dir, false) { return 1u8 }
     let zv: Vec<str> = Vec.with_capacity<str>(12u64)
     zv.push(zipalign.clone())
     zv.push("-P")
     zv.push("16")
     zv.push("-f")
     zv.push("4")
-    zv.push("build/android/apk/stage/app.apk")
-    zv.push("build/android/apk/app-aligned.apk")
+    zv.push(std.text.concat(stage_dir, "/app.apk"))
+    zv.push(aligned_apk.clone())
     if !run(zv, "", false) { return 1u8 }
     let ks = "build/android/debug.keystore"
     if !exists(ks) {
@@ -372,13 +438,13 @@ fn cmd_build_android(release: bool) -> u8
     push(mut sv, "--key-pass")
     push(mut sv, "pass:android")
     push(mut sv, "--in")
-    push(mut sv, "build/android/apk/app-aligned.apk")
+    push(mut sv, aligned_apk)
     push(mut sv, "--out")
-    push(mut sv, "build/android/oxide-terminal-debug.apk")
+    push(mut sv, out_apk)
     if !run(sv, "", false) { return 1u8 }
-    let vv = argv3(apksigner, "verify", "build/android/oxide-terminal-debug.apk")
+    let vv = argv3(apksigner, "verify", out_apk)
     if !run(vv, "", false) { return 1u8 }
-    out("built: build/android/oxide-terminal-debug.apk\n")
+    out(std.text.concat("built: ", std.text.concat(out_apk, "\n")))
     0u8
 }
 
@@ -386,7 +452,8 @@ fn usage() needs { std.sys.Stdio } {
     out(std.text.concat("oxide ", std.text.concat(VERSION, "\n")))
     out("usage: oxide <command> [options]\n")
     out("  test                 blood check + blood test (desktop/headless)\n")
-    out("  build-android [--release]   Blood cdylib + Kotlin host + signed APK\n")
+    out("  build-android [--release]   Blood cdylib + Kotlin host + signed APK (terminal)\n")
+    out("  build-android-terrarium [--release]   Terrarium app APK (BloodView host)\n")
     out("  build-mac [--release]       macOS .app bundle (run on macOS)\n")
     out("  run-linux            build and run terminal.main (Linux desktop host)\n")
     out("  version              print version\n")
@@ -415,6 +482,7 @@ pub fn main() -> u8 {
             "test" => cmd_test()
             "build-mac" => cmd_build_mac(release)
             "build-android" => cmd_build_android(release)
+            "build-android-terrarium" => cmd_build_android_terrarium(release)
             "run-linux" => {
                 let b = blood_bin()
                 let v = argv3(b, "run", "terminal.main")

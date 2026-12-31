@@ -1,0 +1,1022 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// The Terrarium app: an oxide.app application over an oxide.nav
+/// stack — sign-in, the agent list (the home screen), and the chat
+/// screen (chat.blood: the session, the streaming client, and the
+/// send pipeline).
+///
+/// State split, following the kit's pattern: the app owns the nav
+/// stack, the client, the forms' `ui.TextField` states, and every
+/// screen's data; the kit components own presentation only.
+///
+/// Network IO follows the terminal app's pattern: `update` never
+/// does IO — it issues requests into the client's outbox — and the
+/// host loop calls `pump_client` (from the run loop's frame hook on
+/// desktop, from the Android host's tick path on device), which
+/// executes due requests and hands each response to
+/// `apply_response`, a plain state method like the terminal's
+/// `feed_bytes`. Headless tests drive the same seam: dispatch
+/// messages, inspect the outbox, call `apply_response` with scripted
+/// responses, and step frames.
+///
+/// Focus: a screen change records the new screen's first control in
+/// `pending_focus`; the next update but one issues the focus command
+/// for it. That is oxide.nav's documented pattern (a focus command
+/// issued in the very update that reveals a screen does not reliably
+/// land on a button revealed by that update; issued once the screen
+/// is mounted, it lands), adapted to responses landing outside
+/// `update`: the two-step drain guarantees an intervening update
+/// between the change and the command.
+namespace terrarium
+
+/// The app's screens. The agent list is the root the stack resets to
+/// after sign-in (section 24: it is the home screen); sign-in is the
+/// root before that. Chat carries the agent's id and name; A2 grows
+/// it into the session screen.
+@derive(Eq, Show)
+pub enum Screen {
+    SignIn
+    AgentList
+    Chat { agent_id: str, name: str }
+}
+
+pub enum Msg {
+    Boot
+    Noop
+    Back
+    // Sign-in form.
+    EmailChanged(ui.FieldChange)
+    PasswordChanged(ui.FieldChange)
+    InviteChanged(ui.FieldChange)
+    ToggleCreate
+    SubmitAuth
+    // The minimum-version block.
+    UpdatePressed
+    BlockRetry
+    // Agent list.
+    OverflowToggle
+    SignOut
+    RetryList
+    OpenAgent { agent_id: str, name: str }
+    // Hire dialog.
+    HireOpen
+    HireNameChanged(ui.FieldChange)
+    HireCancel
+    HireSubmit
+    // Chat (stage A2; the handlers live in chat.blood).
+    /// A whole-value write to the composer draft: the platform
+    /// editor's writes land here on hosts that have one, and the
+    /// app's own writes (clear-on-send) go through the same state.
+    DraftChanged(str)
+    SendMessage
+    RetrySend(str)
+    StopRun
+    VoiceStart
+    VoiceStop
+    ChatScroll(f32)
+    ChatJumpLatest
+    RetryHistory
+    ToggleActivity(u64)
+    StatusAction
+}
+
+/// The sign-out line for an unconfirmed server sign-out, exactly as
+/// the contract settles it (Recommendation 12).
+pub const SIGNOUT_UNCONFIRMED: str = "Signed out on this phone. Server sign-out could not be confirmed."
+
+/// The app's own line for a call that could not reach the service
+/// (the contract's plain "can't reach the service" line).
+pub const UNREACHABLE_LINE: str = "Can't reach the service."
+
+/// The app's own line for a response it could not decode (a local
+/// protocol failure, in the app's words per the contract).
+pub const PROTOCOL_LINE: str = "Something went wrong."
+
+pub struct TerrariumApp {
+    pub nav: oxide.nav.Stack<Screen>
+    pub client: Client
+    pub theme: oxide.theme.Theme
+    /// Host safe-area insets, supplied by the host (the Android host
+    /// stage wires the real ones; headless and desktop they are 0).
+    pub insets: ui.Insets = ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 }
+    /// Monotonic time from the runtime's Tick events; retry delays
+    /// are measured against it.
+    pub now_ns: u64 = 0u64
+    /// Wall time in epoch seconds, refreshed by the pump from the
+    /// system clock; the rows' relative times are computed against
+    /// it. Tests set it directly for deterministic rows.
+    pub now_s: i64 = 0i64
+    /// Local log of unrecognized error codes, statuses, and response
+    /// shapes, for the builders (the contract asks for the log; it
+    /// holds codes and call names only, never tokens or content).
+    pub logged: Vec<str> = []
+
+    // Sign-in screen state.
+    pub create_mode: bool = false
+    pub email: ui.TextField
+    pub password: ui.TextField
+    pub invite: ui.TextField
+    pub auth_busy: bool = false
+    pub auth_error: Option<str> = .None
+    /// The account's title on the home screen: the email the user
+    /// signed in with. The contract returns no account display name,
+    /// so the sign-in identifier is the title the client has.
+    pub account_label: str = ""
+    /// The minimum-version block's message while the block stands:
+    /// a full-screen state of the sign-in screen (and of every
+    /// screen — the block is total), driven by `update_required`.
+    pub blocked: Option<str> = .None
+    pub update_pressed: bool = false
+    /// A plain notice line (muted, not an error): the unconfirmed
+    /// sign-out line, a maintenance notice. Shown on whichever of
+    /// the sign-in or list screens is current.
+    pub notice: Option<str> = .None
+
+    // Agent list state.
+    pub agents: Vec<AgentData> = []
+    pub flags: Vec<FlagEntry> = []
+    pub next_cursor: Option<str> = .None
+    pub list_loaded: bool = false
+    pub list_busy: bool = false
+    pub list_error: Option<str> = .None
+    pub overflow_open: bool = false
+
+    // Hire dialog state.
+    pub hire_open: bool = false
+    pub hire_name: ui.TextField
+    pub hire_busy: bool = false
+    pub hire_error: Option<str> = .None
+
+    // Chat and stream state (stage A2; chat.blood owns the logic).
+    /// The open chat's state, present exactly while a chat screen
+    /// is on the stack.
+    pub chat: Option<ChatState> = .None
+    /// Every run this session knows about, in send order.
+    pub runs: Vec<RunTrack> = []
+    /// The durable per-run stream cursors (section 11): advanced
+    /// in the same write that applies an event, deleted when the
+    /// run closes. In memory in M1; M2's session cache persists
+    /// them with the sealed storage.
+    pub cursors: Vec<StreamCursor> = []
+    /// The followed stream's working state (A1's pinned struct):
+    /// the working cursor copy, the backoff step, the last-heard
+    /// time, and whether a stream is open.
+    pub stream: StreamState = StreamState {}
+    /// When the next stream connection attempt is due (monotonic
+    /// ns); 0 means at once.
+    pub stream_next_at_ns: u64 = 0u64
+    /// The state machine asks the pump to close the transport
+    /// (a gap, a terminal event, a refetch): state methods cannot
+    /// call the transport service, so the close is deferred to
+    /// the pump through this flag.
+    pub stream_kill: bool = false
+    /// Consecutive sequence gaps with no successful apply between
+    /// them; the second takes the refetch path.
+    pub stream_gap_strikes: u64 = 0u64
+    /// Wall time the current stream connection opened (the
+    /// stability reset reads it).
+    pub stream_opened_s: i64 = 0i64
+    /// Announcements queued by state methods (responses and
+    /// stream events land outside `update`, which is the only
+    /// place commands exist): the next update speaks them, once.
+    pub pending_announce: Vec<str> = []
+    /// The window's current size, from the host on every event;
+    /// line counting and the chat list's viewport read it.
+    pub view_w: f32 = 360.0
+    pub view_h: f32 = 640.0
+    /// The account's id, known after account creation (login does
+    /// not return one); carried on stream cursors for M2's
+    /// persisted form.
+    pub account_id: str = ""
+
+    // Deferred focus (see the header): the target, and whether one
+    // update still has to pass before the command is issued.
+    priv pending_focus: Option<ui.Id> = .None
+    priv focus_wait: bool = false
+}
+
+fn empty_field() -> ui.TextField {
+    ui.TextField { value: "", selection: ui.doc.Selection { anchor: 0u64, caret: 0u64 } }
+}
+
+pub fn TerrariumApp.new() -> TerrariumApp {
+    TerrariumApp {
+        nav: oxide.nav.Stack.new(Screen.SignIn),
+        client: Client.new(),
+        theme: oxide.theme.Theme.dark(),
+        email: empty_field(),
+        password: empty_field(),
+        invite: empty_field(),
+        hire_name: empty_field(),
+    }
+}
+
+// ---- Element ids ----
+
+fn root_id() -> ui.Id { ui.Id.root().child("terrarium_app") }
+
+fn signin_id() -> ui.Id { root_id().child("signin") }
+
+/// The first control of the screen a focus command should meet:
+/// the email entry on sign-in, the Hire action on the list, the
+/// composer's entry on the chat screen.
+fn first_control(scr: Screen) -> ui.Id {
+    match scr {
+        .SignIn => signin_id().child("email").child("email_input"),
+        .AgentList => root_id().child("home_bar").child("home_bar_action"),
+        .Chat { .. } => composer_entry_id(),
+    }
+}
+
+fn hire_field_id() -> ui.Id {
+    root_id().child("hire_dialog").child("hire_dialog_panel").child("hire_name").child("hire_name_input")
+}
+
+/// Record a focus target for the drain in `update` (see the header
+/// for why the command itself is deferred by one update).
+fn defer_focus(mut s: TerrariumApp, target: ui.Id) {
+    s.pending_focus = .Some(target)
+    s.focus_wait = true
+}
+
+// ---- Session helpers ----
+
+/// End the local session: drop the token, the cached agents and
+/// flags, the chat state, the run tracks and cursors, and every
+/// screen back to sign-in. Used by the `unauthorized` rule (with
+/// the server's message shown on the sign-in screen) and by local
+/// sign-out (which never waits for the network). The stream
+/// transport is closed by the pump on its next pass (the kill
+/// flag), since state code cannot call the service.
+fn end_session(mut s: TerrariumApp, move message: Option<str>) {
+    s.client.token = .None
+    s.agents = []
+    s.flags = []
+    s.next_cursor = .None
+    s.list_loaded = false
+    s.list_busy = false
+    s.list_error = .None
+    s.account_label = ""
+    s.account_id = ""
+    s.overflow_open = false
+    s.hire_open = false
+    s.hire_busy = false
+    s.auth_busy = false
+    s.password = empty_field()
+    s.chat = .None
+    s.runs = []
+    s.cursors = []
+    s.stream = StreamState {}
+    s.stream_kill = true
+    s.stream_next_at_ns = 0u64
+    s.stream_gap_strikes = 0u64
+    oxide.nav.Stack.reset(mut s.nav, Screen.SignIn)
+    s.auth_error = move message
+    defer_focus(mut s, first_control(Screen.SignIn))
+}
+
+/// Issue the first page of the agent list and mark the list busy.
+/// Existing rows stay on screen while a refresh is in flight.
+fn fetch_agents(mut s: TerrariumApp) {
+    let _ = s.client.list_agents(.None)
+    s.list_busy = true
+}
+
+// ---- The pump: real IO, called by the host loop ----
+
+/// Execute every due request in the client's outbox against the
+/// harness and hand each response to `apply_response`. A transport
+/// failure becomes a status-0 response, which the response handler
+/// folds into the `unavailable` rules. Also refreshes the app's wall
+/// time, which the rows' relative times read.
+///
+/// The transport policy is the M1 local setup, deliberately: plain
+/// HTTP and private addresses are allowed because the harness runs
+/// on localhost or the local network in this milestone. The
+/// production TLS question is out of scope for this stage (see
+/// client.blood's header); the fail-closed defaults return with it.
+pub fn TerrariumApp.pump_client(mut s: TerrariumApp) needs { http.Client, std.sys.Clock, std.sys.Random } {
+    s.now_s = std.time.wall_ns() / 1_000_000_000i64
+    // Reseed the idempotency-key stream from the OS random source
+    // (falling back to the wall clock) so real runs draw unrelated
+    // keys; headless tests never pump, so their keys stay
+    // deterministic.
+    let seed = std.rand.below(18446744073709551615u64) catch { std.os.Errno { .. } => std.time.wall_ns().to_u64() }
+    s.client.reseed(seed ^ s.now_ns)
+    let due = s.client.take_due(s.now_ns)
+    for req in move due {
+        let resp = execute(req)
+        s.apply_response(move req, resp)
+    }
+}
+
+fn execute(req: Request) -> Response needs { http.Client } {
+    // Header attachment can only fail on a malformed value (the
+    // version string is a constant; a token with control characters
+    // would be a server bug). If it ever fails, the call is reported
+    // as a transport failure rather than sent without its headers.
+    let base = match req.method {
+        .Get => http.ClientRequest.get(req.url),
+        .Post => http.ClientRequest.post(req.url),
+    }
+    let versioned = base.with_header("X-App-Version", APP_VERSION) catch {
+        http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. }
+        | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken =>
+            return Response { status: 0u64, body: "" },
+    }
+    let authed = match req.bearer {
+        .Some(token) => versioned.with_bearer(token) catch {
+            http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. }
+            | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken =>
+                return Response { status: 0u64, body: "" },
+        },
+        .None => versioned,
+    }
+    let full = match req.body {
+        .Some(body) => authed.with_json_body(body),
+        .None => authed,
+    }
+    match try http.Client.execute(full) {
+        .Ok(resp) => {
+            let retry_after_s: Option<u64> = match resp.header("retry-after") {
+                .Some(v) => {
+                    let parsed: Option<u64> = try std.text.parse_u64(v)
+                    parsed
+                }
+                .None => .None,
+            }
+            // A body that is not valid UTF-8 decodes as empty, which
+            // the response handler reports as a protocol failure —
+            // the app's plain line, never a crash.
+            let body = match try resp.text() {
+                .Ok(text) => text,
+                .Err(_) => "",
+            }
+            Response { status: resp.status.to_u64(), body, retry_after_s }
+        }
+        .Err(_) => Response { status: 0u64, body: "" },
+    }
+}
+
+// ---- Response handling ----
+//
+// One handler for every call, branching on the call and the error
+// code, per section 11's table. Order matters: the total version
+// block first (it pre-empts everything, and the token and local
+// data are NOT cleared under it), then `unauthorized` (which ends
+// the session for token-carrying calls, and is an in-place error
+// for the auth calls themselves, whose 401 means bad credentials),
+// then per-call success and error handling with the retry rules.
+
+pub fn TerrariumApp.apply_response(mut s: TerrariumApp, move req: Request, resp: Response) {
+    // Transport failure: no response at all. The contract folds it
+    // into the unavailable rules, with the app's own line.
+    if resp.status == 0u64 {
+        apply_error(mut s, move req, "unavailable", "", true, .None)
+        return
+    }
+    if resp.status >= 200u64 && resp.status < 300u64 {
+        apply_success(mut s, req, resp)
+        return
+    }
+    match parse_error(resp.body) {
+        .Some(err) => {
+            if !code_known(err.code) {
+                // An unrecognized code is handled like internal for
+                // display, and logged locally for the builders.
+                s.logged.push(err.code.clone())
+                apply_error(mut s, move req, "internal", err.message, false, resp.retry_after_s)
+            } else {
+                apply_error(mut s, move req, err.code, err.message, false, resp.retry_after_s)
+            }
+        }
+        .None => {
+            // An error status with an undecodable body: a local
+            // protocol failure, handled like internal for display.
+            s.logged.push("undecodable error body")
+            apply_error(mut s, move req, "internal", "", false, resp.retry_after_s)
+        }
+    }
+}
+
+fn apply_success(mut s: TerrariumApp, req: Request, resp: Response) {
+    match req.call {
+        .CreateAccount | .Login => {
+            s.auth_busy = false
+            // The password is dropped from memory when the call
+            // returns, success or failure (the contract's rule);
+            // the failure path clears it too, in apply_error.
+            s.password = empty_field()
+            match parse_auth(resp.body) {
+                .Some(ok) => {
+                    s.client.token = .Some(ok.device_token)
+                    if ok.account_id is .Some(aid) {
+                        s.account_id = aid
+                    }
+                    if req.call is .CreateAccount {
+                        // The invite code is not kept after sign-up.
+                        s.invite = empty_field()
+                    }
+                    s.account_label = s.email.value.clone()
+                    s.auth_error = .None
+                    s.notice = .None
+                    oxide.nav.Stack.reset(mut s.nav, Screen.AgentList)
+                    defer_focus(mut s, first_control(Screen.AgentList))
+                    fetch_agents(mut s)
+                }
+                .None => {
+                    s.logged.push("undecodable auth response")
+                    s.auth_error = .Some(PROTOCOL_LINE)
+                }
+            }
+        }
+        .Logout => {
+            // Server sign-out confirmed; the local sign-out already
+            // happened at tap time, so there is nothing to show.
+        }
+        .ListAgents => {
+            s.list_busy = false
+            match parse_agents(resp.body) {
+                .Some(page) => {
+                    let AgentPage { agents: landed, flags: landed_flags, next_cursor: landed_cursor } = page
+                    s.flags = landed_flags
+                    s.next_cursor = landed_cursor
+                    if req.cursor is .None {
+                        s.agents = sort_agents(move landed)
+                    } else {
+                        for a in landed {
+                            let seen = false
+                            for have in s.agents { if have.id == a.id { seen = true } }
+                            if !seen { s.agents.push(a.clone()) }
+                        }
+                    }
+                    s.list_loaded = true
+                    s.list_error = .None
+                    for a in s.agents {
+                        if !status_known(a.status) {
+                            s.logged.push(std.text.concat("unknown status: ", a.status.clone()))
+                        }
+                    }
+                }
+                .None => {
+                    s.logged.push("undecodable agents response")
+                    s.list_error = .Some(PROTOCOL_LINE)
+                }
+            }
+        }
+        .HireAgent => {
+            s.hire_busy = false
+            match parse_agent(resp.body) {
+                .Some(_) => {
+                    s.hire_open = false
+                    s.hire_error = .None
+                    s.hire_name = empty_field()
+                    // The created agent shows on the home screen right
+                    // away: refresh the list rather than inserting a
+                    // row the next page would have to agree with.
+                    fetch_agents(mut s)
+                    defer_focus(mut s, first_control(Screen.AgentList))
+                }
+                .None => {
+                    s.logged.push("undecodable hire response")
+                    s.hire_error = .Some(PROTOCOL_LINE)
+                }
+            }
+        }
+        .ListMessages => {
+            match parse_messages(resp.body) {
+                .Some(page) => chat_on_messages_ok(mut s, req, page),
+                .None => {
+                    s.logged.push("undecodable messages response")
+                    chat_on_messages_err(mut s, req, "internal", PROTOCOL_LINE)
+                }
+            }
+        }
+        .SendMessage => {
+            match parse_send(resp.body) {
+                .Some(ok) => chat_on_send_ok(mut s, req, ok),
+                .None => {
+                    s.logged.push("undecodable send response")
+                    chat_on_send_err(mut s, req, "internal", PROTOCOL_LINE)
+                }
+            }
+        }
+        .StopRun => {
+            match parse_run(resp.body) {
+                .Some(info) => chat_on_stop_ok(mut s, req, info),
+                .None => {
+                    s.logged.push("undecodable stop response")
+                    chat_on_stop_err(mut s, req, "internal", "")
+                }
+            }
+        }
+        .GetRun => {
+            match parse_run(resp.body) {
+                .Some(info) => chat_on_run_ok(mut s, req, info),
+                .None => {
+                    s.logged.push("undecodable run response")
+                    chat_on_run_err(mut s, req, "internal", PROTOCOL_LINE)
+                }
+            }
+        }
+    }
+}
+
+/// Handle a failed call. `code` is the effective code (transport
+/// failures and unknown codes are already folded by the caller);
+/// `message` is the server's message, empty when there is none;
+/// `transport` marks the no-response case, whose line is the app's
+/// own rather than a server message; `retry_after_s` is the
+/// response's `Retry-After` seconds when it carried one.
+fn apply_error(mut s: TerrariumApp, move req: Request, code: str, move message: str, transport: bool, retry_after_s: Option<u64>) {
+    // The total version block pre-empts everything, on any call:
+    // no retries, and the token and local data are not cleared.
+    if code == "update_required" {
+        s.auth_busy = false
+        s.list_busy = false
+        s.hire_busy = false
+        s.blocked = .Some(if message.is_empty() { "An update is required." } else { message })
+        return
+    }
+    // Unauthorized on a token-carrying call ends the session: close
+    // any open chat (the stack resets), delete the token, drop the
+    // cached state, and land on sign-in with the server's message.
+    // On the auth calls themselves, a 401 is bad credentials and is
+    // shown in place instead (handled below like any auth error).
+    if code == "unauthorized" && !(req.call is .Login) && !(req.call is .CreateAccount) {
+        if req.call is .Logout {
+            // The token is dead either way; the local sign-out
+            // already happened, so this counts as confirmed.
+            return
+        }
+        end_session(mut s, .Some(message))
+        return
+    }
+    // Automatic retry, per the client's retry rules: the same
+    // request unchanged, after its delay. The screen's busy state
+    // simply stays set while the retry is outstanding.
+    match retry_decision(req.call, code, req.attempt, retry_after_s) {
+        .AfterMs(ms) => {
+            s.client.requeue(move req, ms, s.now_ns)
+            return
+        }
+        .No => {}
+    }
+    let line = if transport { UNREACHABLE_LINE } else if message.is_empty() { PROTOCOL_LINE } else { message }
+    match req.call {
+        .CreateAccount | .Login => {
+            s.auth_busy = false
+            s.password = empty_field()
+            // Forbidden (a bad invite) and every other code show the
+            // server's message in place, per the contract's table.
+            s.auth_error = .Some(line)
+        }
+        .Logout => {
+            // The server sign-out could not be confirmed: the one
+            // plain line the contract settles, on the sign-in screen
+            // the user is already looking at.
+            s.notice = .Some(SIGNOUT_UNCONFIRMED)
+        }
+        .ListAgents => {
+            s.list_busy = false
+            if code == "maintenance" {
+                // A notice, not an error: cached content stays on
+                // screen and stays readable; no timer retry.
+                s.notice = .Some(line)
+            } else {
+                s.list_error = .Some(line)
+            }
+        }
+        .HireAgent => {
+            s.hire_busy = false
+            s.hire_error = .Some(line)
+        }
+        .ListMessages => chat_on_messages_err(mut s, req, code, line),
+        .SendMessage => chat_on_send_err(mut s, req, code, line),
+        .StopRun => chat_on_stop_err(mut s, req, code, line),
+        .GetRun => chat_on_run_err(mut s, req, code, line),
+    }
+}
+
+// ---- Update ----
+
+impl oxide.app.App<Msg> for TerrariumApp {
+    fn draw(s: TerrariumApp, mut v: ui.View<Msg>) {
+        app_draw(s, mut v)
+    }
+
+    fn on_event(mut s: TerrariumApp, ev: oxide.app.Event, mut host: oxide.app.Host) {
+        s.view_w = host.width
+        s.view_h = host.height
+        match ev {
+            .Tick { now_ns } => s.now_ns = now_ns,
+            _ => {}
+        }
+        let _ = host
+    }
+
+    fn update(mut s: TerrariumApp, msg: Msg, mut cmds: oxide.app.Cmds<Msg>) {
+        // Deferred focus drain (see the header): one update passes
+        // with the target merely recorded, the next issues it.
+        if s.pending_focus is .Some(target) {
+            if s.focus_wait {
+                s.focus_wait = false
+            } else {
+                cmds.focus(target)
+                s.pending_focus = .None
+            }
+        }
+        // Announcements queued by state methods (stream events and
+        // responses land outside update) are spoken here, once.
+        for text in move std.mem.take(mut s.pending_announce) {
+            cmds.announce(text)
+        }
+        // The chat list's viewport follows the window and chrome.
+        sync_chat_view(mut s)
+        // A chat whose agent is gone shows its plain line for one
+        // update, then the next takes the user back to the list
+        // (the same two-step shape as the deferred focus: a screen
+        // change and the thing it reveals do not land in one pass).
+        if s.chat is .Some(c) && c.gone {
+            if c.gone_shown {
+                s.chat = .None
+                let _ = oxide.nav.Stack.pop(mut s.nav)
+                defer_focus(mut s, first_control(Screen.AgentList))
+            } else {
+                let taken = std.mem.replace(mut s.chat, .None)
+                if taken is .Some(cc) {
+                    cc.gone_shown = true
+                    s.chat = .Some(move cc)
+                }
+            }
+            return
+        }
+        // While the version block stands, nothing else works: no
+        // reads, no logout call, no navigation. Only the block's own
+        // two buttons answer.
+        if s.blocked is .Some(_) {
+            match msg {
+                .UpdatePressed => s.update_pressed = true,
+                .BlockRetry => {
+                    s.blocked = .None
+                    if s.client.token is .Some(_) {
+                        // Re-check with a read; if the app is still
+                        // below the minimum, the response re-blocks.
+                        fetch_agents(mut s)
+                    }
+                    // With no token, the re-check is the next
+                    // sign-in attempt; the form is live again.
+                }
+                _ => {}
+            }
+            return
+        }
+        match msg {
+            .Boot => defer_focus(mut s, first_control(oxide.nav.Stack.current(s.nav))),
+            .Noop => {}
+            .Back => {
+                if s.hire_open {
+                    s.hire_open = false
+                    s.hire_error = .None
+                } else if s.overflow_open {
+                    s.overflow_open = false
+                } else {
+                    // Leaving a chat drops its screen state; the
+                    // run tracks and cursors stay, and the pump
+                    // closes the stream on its next pass.
+                    if oxide.nav.Stack.current(s.nav) is .Chat { .. } {
+                        s.chat = .None
+                    }
+                    let _ = oxide.nav.Stack.pop(mut s.nav)
+                }
+            }
+            .EmailChanged(change) => {
+                let _ = s.email.apply_change(change)
+                s.auth_error = .None
+            }
+            .PasswordChanged(change) => {
+                let _ = s.password.apply_change(change)
+                s.auth_error = .None
+            }
+            .InviteChanged(change) => {
+                let _ = s.invite.apply_change(change)
+                s.auth_error = .None
+            }
+            .ToggleCreate => {
+                s.create_mode = !s.create_mode
+                s.auth_error = .None
+            }
+            .SubmitAuth => {
+                if s.auth_busy { return }
+                if s.email.value.is_empty() || s.password.value.is_empty()
+                    || (s.create_mode && s.invite.value.is_empty()) {
+                    s.auth_error = .Some(if s.create_mode {
+                        "Enter an invite code, an email, and a password."
+                    } else {
+                        "Enter your email and password."
+                    })
+                    return
+                }
+                s.auth_busy = true
+                s.auth_error = .None
+                if s.create_mode {
+                    let _ = s.client.create_account(s.email.value.clone(), s.password.value.clone(), s.invite.value.clone())
+                } else {
+                    let _ = s.client.login(s.email.value.clone(), s.password.value.clone())
+                }
+            }
+            .UpdatePressed | .BlockRetry => {}
+            .OverflowToggle => s.overflow_open = !s.overflow_open,
+            .SignOut => {
+                s.overflow_open = false
+                // Local sign-out never waits on the network: fire
+                // the logout call while the token is still stored,
+                // then delete the local token either way, at once.
+                // (Unsent outbox messages would be asked about
+                // first, naming the count; the outbox is M2 work and
+                // holds nothing in M1, so there is nothing to ask.)
+                if s.client.token is .Some(_) {
+                    let _ = s.client.logout()
+                }
+                end_session(mut s, .None)
+                s.notice = .None
+            }
+            .RetryList => {
+                if !s.list_busy { fetch_agents(mut s) }
+            }
+            .OpenAgent { agent_id, name } => {
+                oxide.nav.Stack.push(mut s.nav, Screen.Chat { agent_id: agent_id.clone(), name: name.clone() })
+                open_chat(mut s, agent_id.clone(), name.clone())
+                defer_focus(mut s, first_control(oxide.nav.Stack.current(s.nav)))
+            }
+            .DraftChanged(text) => {
+                let taken = std.mem.replace(mut s.chat, .None)
+                if taken is .Some(c) {
+                    c.draft = text.clone()
+                    c.draft_rev += 1u64
+                    let len = text.len()
+                    c.draft_sel = ui.doc.Selection { anchor: len, caret: len }
+                    // The field's width is the chat's text width
+                    // less the action and voice buttons beside it.
+                    let cpl = chars_per_line(s.view_w - 100.0, s.theme.body.size_pt)
+                    c.draft_lines = wrapped_lines(text, cpl)
+                    c.draft_caret_line = c.draft_lines - 1u64
+                    s.chat = .Some(move c)
+                }
+            }
+            .SendMessage => chat_send(mut s),
+            .RetrySend(key) => chat_retry_send(mut s, key),
+            .StopRun => chat_stop(mut s),
+            .VoiceStart | .VoiceStop => {
+                // The speech host path is milestone M3: the voice
+                // state stays Unavailable in M1, the button is not
+                // drawn, and these messages cannot be delivered.
+            }
+            .ChatScroll(dy) => {
+                let taken = std.mem.replace(mut s.chat, .None)
+                if taken is .Some(c) {
+                    let _ = oxide.msglist.State.scroll_by(mut c.list, dy)
+                    // Within one viewport of the top is the cue to
+                    // fetch the next older page (the list's own
+                    // signal), deduped by id when it lands.
+                    if oxide.msglist.State.wants_older(c.list) && c.history_cursor is .Some(cur) && !c.history_busy {
+                        c.history_busy = true
+                        let agent_id = c.agent_id.clone()
+                        let cursor = cur.clone()
+                        s.chat = .Some(move c)
+                        let _ = s.client.list_messages(agent_id, .Some(cursor))
+                    } else {
+                        s.chat = .Some(move c)
+                    }
+                }
+            }
+            .ChatJumpLatest => {
+                let taken = std.mem.replace(mut s.chat, .None)
+                if taken is .Some(c) {
+                    oxide.msglist.State.jump_to_latest(mut c.list)
+                    s.chat = .Some(move c)
+                }
+            }
+            .RetryHistory => {
+                let taken = std.mem.replace(mut s.chat, .None)
+                if taken is .Some(c) {
+                    if !c.history_busy {
+                        c.history_busy = true
+                        c.history_error = .None
+                        let agent_id = c.agent_id.clone()
+                        s.chat = .Some(move c)
+                        let _ = s.client.list_messages(agent_id, .None)
+                    } else {
+                        s.chat = .Some(move c)
+                    }
+                }
+            }
+            .ToggleActivity(ix) => {
+                let taken = std.mem.replace(mut s.chat, .None)
+                if taken is .Some(c) {
+                    if ix < c.rows.len() {
+                        if c.rows[ix] is .Activity { lines, expanded } {
+                            let owned_lines = lines.clone()
+                            c.rows[ix] = ChatRow.Activity { lines: owned_lines, expanded: !expanded }
+                            set_row_h(s, mut c, ix)
+                        }
+                    }
+                    s.chat = .Some(move c)
+                }
+            }
+            .StatusAction => {
+                if s.chat is .Some(c) {
+                    match c.status {
+                        .Some(.ConnectionLost) => {
+                            // Retry now: the next pump pass
+                            // reconnects at once; the ladder keeps
+                            // its place for the attempt after.
+                            s.stream_next_at_ns = 0u64
+                        }
+                        .Some(.Error { send_again, .. }) => {
+                            if send_again {
+                                defer_focus(mut s, composer_entry_id())
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            .HireOpen => {
+                s.hire_open = true
+                s.hire_name = empty_field()
+                s.hire_error = .None
+                defer_focus(mut s, hire_field_id())
+            }
+            .HireNameChanged(change) => {
+                let _ = s.hire_name.apply_change(change)
+                s.hire_error = .None
+            }
+            .HireCancel => {
+                s.hire_open = false
+                s.hire_error = .None
+                defer_focus(mut s, first_control(Screen.AgentList))
+            }
+            .HireSubmit => {
+                if s.hire_busy { return }
+                if s.hire_name.value.is_empty() {
+                    s.hire_error = .Some("Give the agent a name.")
+                    return
+                }
+                s.hire_busy = true
+                s.hire_error = .None
+                let _ = s.client.hire(s.hire_name.value.clone())
+            }
+        }
+    }
+}
+
+// ---- Draw ----
+
+fn app_draw(s: TerrariumApp, mut v: ui.View<Msg>) {
+    let t = s.theme
+    let root_st = v.style(ui.Style { bg: .Some(t.surface) })
+    v.col("terrarium_app", ui.Box { style: root_st, w: .Fill, h: .Fill, align: .Start, justify: .Start }) { mut v =>
+        if s.blocked is .Some(message) {
+            draw_blocked(mut v, t, message)
+        } else {
+            oxide.nav.back(mut v, oxide.nav.Stack.can_pop(s.nav), Msg.Back)
+            match oxide.nav.Stack.current(s.nav) {
+                .SignIn => draw_signin(s, mut v, t),
+                .AgentList => draw_agents(s, mut v, t),
+                .Chat { .. } => draw_chat(s, mut v, t),
+            }
+            if s.overflow_open {
+                let items: Vec<oxide.appbar.Item<Msg>> = [oxide.appbar.Item<Msg> { label: "Sign out", msg: Msg.SignOut }]
+                oxide.appbar.menu(mut v, t, "home_menu", s.insets, items, Msg.OverflowToggle)
+            }
+            if s.hire_open {
+                draw_hire(s, mut v, t)
+            }
+        }
+    }
+}
+
+/// The minimum-version block: a full-screen state with one plain
+/// message (the server's words), one button to the sideloaded
+/// update, and a retry that re-checks. No way past it. Opening the
+/// update location is host work that lands with the device build;
+/// the button records the press here.
+fn draw_blocked(mut v: ui.View<Msg>, t: oxide.theme.Theme, message: str) {
+    let msg_st = v.style(ui.Style { color: .Some(t.text), font: t.font(t.body), clip_children: true })
+    v.col("version_block", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: t.space_lg, pad: ui.Insets.all(t.space_lg) }) { mut v =>
+        v.text_box("block_message", message, .Fill, .Hug, msg_st)
+        oxide.button.button(mut v, t, "block_update", "Update", .None, .Primary, true, Msg.UpdatePressed)
+        oxide.button.button(mut v, t, "block_retry", "Retry", .None, .Secondary, true, Msg.BlockRetry)
+    }
+}
+
+fn draw_signin(s: TerrariumApp, mut v: ui.View<Msg>, t: oxide.theme.Theme) {
+    let title_st = v.style(ui.Style { color: .Some(t.text), font: t.font(t.display), clip_children: true })
+    v.col("signin", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start, gap: t.space_md, pad: ui.Insets.all(t.space_lg) }) { mut v =>
+        v.text_box("signin_title", "Terrarium", .Fill, .Hug, title_st)
+        if s.create_mode {
+            oxide.field.field(mut v, t, "invite", "Invite code", s.invite, .Text, .None, |move c| Msg.InviteChanged(move c))
+        }
+        oxide.field.field(mut v, t, "email", "Email", s.email, .Text, .None, |move c| Msg.EmailChanged(move c))
+        oxide.field.field(mut v, t, "password", "Password", s.password, .Password, .None, |move c| Msg.PasswordChanged(move c))
+        if s.auth_error is .Some(line) {
+            let err_st = v.style(ui.Style { color: .Some(t.error), font: t.font(t.secondary), clip_children: true })
+            v.text_box("auth_error", line, .Fill, .Hug, err_st)
+        }
+        if s.notice is .Some(line) {
+            let note_st = v.style(ui.Style { color: .Some(t.muted_text), font: t.font(t.secondary), clip_children: true })
+            v.text_box("app_notice", line, .Fill, .Hug, note_st)
+        }
+        let submit_label = if s.create_mode { "Create account" } else { "Log in" }
+        oxide.button.button(mut v, t, "auth_submit", submit_label, .None, .Primary, !s.auth_busy, Msg.SubmitAuth)
+        let toggle_label = if s.create_mode { "I already have an account" } else { "Create an account" }
+        oxide.button.button(mut v, t, "auth_toggle", toggle_label, .None, .Secondary, true, Msg.ToggleCreate)
+    }
+}
+
+fn draw_agents(s: TerrariumApp, mut v: ui.View<Msg>, t: oxide.theme.Theme) {
+    let action = oxide.appbar.Action<Msg> { label: "Hire an agent", variant: .Primary, msg: Msg.HireOpen }
+    let title = if s.account_label.is_empty() { "Terrarium" } else { s.account_label.clone() }
+    oxide.appbar.bar(mut v, t, "home_bar", title, s.insets, .Some(action), Msg.OverflowToggle)
+    if s.notice is .Some(line) {
+        let note_st = v.style(ui.Style { color: .Some(t.muted_text), font: t.font(t.secondary), clip_children: true })
+        v.text_box("app_notice", line, .Fill, .Hug, note_st)
+    }
+    if !s.list_loaded && s.list_error is .None {
+        let load_st = v.style(ui.Style { color: .Some(t.muted_text), font: t.font(t.body), clip_children: true })
+        v.text_box("list_loading", "Loading…", .Fill, .Hug, load_st)
+        return
+    }
+    if s.list_error is .Some(line) {
+        let err_st = v.style(ui.Style { color: .Some(t.error), font: t.font(t.secondary), clip_children: true })
+        v.col("list_error_box", ui.Box { w: .Fill, h: .Hug, align: .Start, justify: .Start, gap: t.space_sm, pad: ui.Insets.all(t.space_md) }) { mut v =>
+            v.text_box("list_error", line, .Fill, .Hug, err_st)
+            oxide.button.button(mut v, t, "list_retry", "Retry", .None, .Secondary, true, Msg.RetryList)
+        }
+        if s.agents.is_empty() { return }
+    }
+    if s.agents.is_empty() {
+        oxide.list.empty(mut v, t, "agents_empty", "No agents yet.", "Hire an agent", .Primary, Msg.HireOpen)
+        return
+    }
+    oxide.list.list(mut v, t, "agents_list") { mut v =>
+        for a in s.agents {
+            let row = oxide.agentrow.Row {
+                name: a.name.clone(),
+                status: status_word(a.status.clone()),
+                preview: a.preview.clone(),
+                time: relative_time(a.last_activity_at.clone(), s.now_s),
+                // The unsent-outbox count rides the row from M2,
+                // where the outbox lands; nothing is unsent in M1.
+                unsent: 0u64,
+                unread: a.unread,
+                needs_you: a.needs_you,
+                failed: status_failed(a.status.clone()),
+                // The host's text scale is not available to shared
+                // code headless; the device stage supplies it.
+                large_text: false,
+            }
+            let key = std.text.concat("agent_", a.id.clone())
+            oxide.agentrow.row(mut v, t, key, row, Msg.OpenAgent { agent_id: a.id.clone(), name: a.name.clone() })
+        }
+    }
+}
+
+/// The hire dialog: oxide.dialog has no free-entry form (its three
+/// forms are confirm and the two exact-match safeguards), so the
+/// dialog is composed here from oxide.field and oxide.button in the
+/// dialog's own chrome — full-viewport scrim that blocks input, a
+/// raised panel the engine describes as a dialog, Escape to cancel —
+/// following the pattern oxide.dialog documents for its callers.
+fn draw_hire(s: TerrariumApp, mut v: ui.View<Msg>, t: oxide.theme.Theme) {
+    let scrim_st = v.style(ui.Style {
+        bg: .Some(t.scrim),
+        overlay: true,
+        blocks_input: true,
+        pad: ui.Insets.all(t.space_lg),
+    })
+    v.col("hire_dialog", ui.Box { style: scrim_st, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        let panel_st = v.style(ui.Style {
+            bg: .Some(t.surface_raised),
+            border: .Some(t.border),
+            border_w: 1.0,
+            radius: t.radius_lg,
+            pad: ui.Insets.all(t.space_lg),
+            overlay: true,
+            clip_children: true,
+        })
+        v.col("hire_dialog_panel", ui.Box { style: panel_st, w: .Fill, h: .Hug, max_w: 520.0, gap: t.space_md }) { mut v =>
+            v.describe_dialog()
+            v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.HireCancel)
+            let title_st = v.style(ui.Style { color: .Some(t.text), font: t.font(t.title), clip_children: true })
+            v.text_box("hire_dialog_title", "Hire an agent", .Fill, .Hug, title_st)
+            oxide.field.field(mut v, t, "hire_name", "Name", s.hire_name, .Text, s.hire_error, |move c| Msg.HireNameChanged(move c))
+            v.row("hire_dialog_actions", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .End, gap: t.space_sm }) { mut v =>
+                oxide.button.button(mut v, t, "hire_cancel", "Cancel", .None, .Secondary, true, Msg.HireCancel)
+                let enabled = !s.hire_busy && !s.hire_name.value.is_empty()
+                oxide.button.button(mut v, t, "hire_submit", "Hire", .None, .Primary, enabled, Msg.HireSubmit)
+            }
+        }
+    }
+}
