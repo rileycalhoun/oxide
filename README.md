@@ -2,7 +2,7 @@
 
 **A cross-platform app framework for [Blood](https://github.com/anomalyco/blood) — built on Blood's native UI.**
 
-> **Status:** private pre-alpha. Nothing is published or API-stable yet.
+> **Status:** public pre-alpha. The repository is public; nothing is published or API-stable yet.
 > Oxide is licensed under the Apache License 2.0 (see [LICENSE](LICENSE) and [NOTICE](NOTICE)).
 > Public documentation lives under [docs/](docs/) and is wired for GitHub Pages.
 
