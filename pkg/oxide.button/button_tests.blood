@@ -165,3 +165,16 @@ test "press on a disabled button delivers nothing" {
     press(mut h, mut rt, app_root().child("btn_disabled"))
     assert rt.state.taps == 0u64
 }
+
+test "a disabled button still speaks its label to a screen reader" {
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    // An enabled button's name is its label, spoken with the button
+    // role; the engine derives it from the click node's text.
+    assert ui.engine.Access.speak(h.scene.a11y, app_root().child("btn_primary")) == "Save, button"
+    // A disabled button carries no click, so nothing derives its
+    // name: the component describes the label itself, and the
+    // projection carries the name (as a group, not a button — it
+    // is not actionable, but it is not silent either).
+    assert ui.engine.Access.speak(h.scene.a11y, app_root().child("btn_disabled")) == "Send (offline), group"
+}

@@ -283,6 +283,25 @@ test "wheel input over the list reaches the app as a scroll message and moves th
     assert h.has(row_id(0u64))
 }
 
+test "a touch pan over the history scrolls it like the wheel does" {
+    let (rt, h) = boot(60u64)
+    let _ = h.step(mut rt)
+    let row50 = h.expect_rect(row_id(50u64))
+    // Touch scrolling reaches the scene as `ui.Input.Pan` — the
+    // input a host synthesizes from a finger drag (Android's
+    // BloodView sends it from its touch scroller). A raw pointer
+    // drag is not a scroll in this engine, so the pan input is the
+    // scriptable form of the gesture: 240pt toward older messages,
+    // the touch form of the wheel test above.
+    let _ = h.input(mut rt, ui.Input.Pan { x: 180.0, y: 240.0, dy: -240.0 })
+    // The pan reached the app as a scroll of the same distance,
+    // and the window moved with it.
+    assert rt.state.last_dy == -240.0
+    let row50_after = h.expect_rect(row_id(50u64))
+    assert row50_after.y - row50.y == 240.0
+    assert h.has(row_id(30u64))
+}
+
 test "new activity appears only while scrolled up, and its button jumps to the latest" {
     let (rt, h) = boot(60u64)
     let _ = h.step(mut rt)

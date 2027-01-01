@@ -478,3 +478,29 @@ test "an older page prepends on the list's cue, deduped by id" {
         .None => assert false,
     }
 }
+
+test "a finished run's announcement reaches the host queue on the next update cycle" {
+    let (rt, h) = boot_chat()
+    let _ = h.dispatch(mut rt, Msg.DraftChanged("hello"))
+    let _ = h.dispatch(mut rt, Msg.SendMessage)
+    deliver(mut rt, .SendMessage, ok("{\"run_id\":\"r1\",\"status\":\"started\",\"flags\":{}}"))
+    // The stream events land through the plain state method, as the
+    // pump applies them; announcements they queue wait in the app
+    // until an update cycle drains them into host effects.
+    rt.state.apply_stream_event("r1", ev("1", "run_started", "{\"run_id\":\"r1\",\"status\":\"working\"}"))
+    assert rt.host.take_announcements().is_empty()
+    let _ = h.dispatch(mut rt, Msg.Noop)
+    let working = rt.host.take_announcements()
+    assert working.len() == 1u64 && working.get_cloned(0u64) == .Some("Ada is working.")
+    rt.state.apply_stream_event("r1", ev("2", "text_delta", "{\"text\":\"Hello there\"}"))
+    rt.state.apply_stream_event("r1", ev("3", "run_finished", "{\"final_message_id\":\"m9\"}"))
+    assert rt.host.take_announcements().is_empty()
+    let _ = h.dispatch(mut rt, Msg.Noop)
+    // Exactly the finished announcement, in the settled words. The
+    // Android entry drains this same queue verbatim into
+    // `ui.WindowHost.a11y_announce`; that final hop into a real
+    // window is host-only and is not proven here (the generic
+    // announce-to-Host path is pinned in oxide.app's own tests).
+    let finished = rt.host.take_announcements()
+    assert finished.len() == 1u64 && finished.get_cloned(0u64) == .Some("Ada finished.")
+}

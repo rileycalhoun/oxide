@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Riley Calhoun
+/// TalkBack names, pinned headlessly: what the scene's accessibility
+/// projection says for the important controls on the sign-in,
+/// agent-list, and chat screens, read through
+/// `ui.engine.Access.speak` — the spoken form a screen reader
+/// consumes (name plus role). Where the proof stops: the projection
+/// is the engine's tree; the Android host handing those nodes to
+/// TalkBack is host work, not proven here.
+///
+/// Names come from visible text for clickable elements, from
+/// `describe_label` where a control has no text of its own (the
+/// account button, the password visibility toggle), and — for
+/// disabled buttons, which carry no click to derive a name from —
+/// from the label oxide.button describes itself (the composer's
+/// Send with an empty draft, the hire sheet's Hire with no name).
+namespace terrarium
+
+fn spoken(mut h: oxide.test.Harness<Msg>, id: ui.Id) -> str {
+    ui.engine.Access.speak(h.scene.a11y, id)
+}
+
+fn composer_action_id() -> ui.Id {
+    root().child("chat").child("composer").child("composer_action")
+}
+
+test "talkback names: the sign-in controls speak their labels" {
+    let (rt, h) = boot()
+    let _ = settle(mut h, mut rt)
+    let signin = root().child("signin")
+    assert spoken(mut h, email_field_id()) == "Email, text field"
+    assert spoken(mut h, password_field_id()) == "Password, text field"
+    // The visibility toggle is an icon with no text of its own; its
+    // described label is the name, and it flips with the state.
+    assert spoken(mut h, password_toggle_id()) == "Show password, button"
+    let _ = tap(mut h, mut rt, password_toggle_id())
+    let _ = settle(mut h, mut rt)
+    assert spoken(mut h, password_toggle_id()) == "Hide password, button"
+    assert spoken(mut h, signin.child("auth_submit")) == "Log in, button"
+    assert spoken(mut h, signin.child("auth_toggle")) == "Create an account, button"
+    // Create mode adds the invite field and renames the submit.
+    let _ = h.dispatch(mut rt, Msg.ToggleCreate)
+    let _ = settle(mut h, mut rt)
+    assert spoken(mut h, invite_field_id()) == "Invite code, text field"
+    assert spoken(mut h, signin.child("auth_submit")) == "Create account, button"
+}
+
+test "talkback names: the agent list and the account popover speak their labels" {
+    let (rt, h) = boot_signed_in()
+    let _ = settle(mut h, mut rt)
+    let bar = root().child("home_bar")
+    assert spoken(mut h, bar.child("home_bar_title")) == "Agents, text"
+    // The account button is an initial in a circle; its described
+    // label is the name.
+    assert spoken(mut h, bar.child("home_bar_account")) == "Account, button"
+    assert spoken(mut h, bar.child("home_bar_action")) == "Hire an agent, button"
+    // A row speaks as one item holding its words: name, time,
+    // status, preview.
+    let row = root().child("agents_list").child("agent_a1")
+    assert spoken(mut h, row) == "Ada 2m Working Reading the docs, button"
+    // The popover's one action.
+    let _ = h.dispatch(mut rt, Msg.AccountToggle)
+    let _ = settle(mut h, mut rt)
+    let signout = overlay_root().child("account_menu").child("account_menu_panel").child("account_signout")
+    assert spoken(mut h, signout) == "Sign out, button"
+}
+
+test "talkback names: the chat controls speak their labels in every composer state" {
+    let (rt, h) = boot_chat()
+    let _ = settle(mut h, mut rt)
+    let header = root().child("chat").child("chat_header")
+    assert spoken(mut h, header.child("chat_back")) == "Back, button"
+    assert spoken(mut h, composer_entry_id()) == "Message, text field"
+    // Empty draft: Send is disabled and carries no click; its name
+    // still speaks (a group, not a button).
+    assert spoken(mut h, composer_action_id()) == "Send, group"
+    // A draft enables it: the same element, now a button.
+    let _ = h.dispatch(mut rt, Msg.DraftChanged("hi"))
+    let _ = settle(mut h, mut rt)
+    assert spoken(mut h, composer_action_id()) == "Send, button"
+    // A live run morphs it to Stop, named for the agent.
+    let _ = h.dispatch(mut rt, Msg.SendMessage)
+    deliver(mut rt, .SendMessage, ok("{\"run_id\":\"r1\",\"status\":\"started\",\"flags\":{}}"))
+    rt.state.apply_stream_event("r1", ev("1", "run_started", "{\"run_id\":\"r1\",\"status\":\"working\"}"))
+    let _ = settle(mut h, mut rt)
+    assert spoken(mut h, composer_action_id()) == "Stop Ada's run, button"
+    // Stopping: disabled again, and still named. (`speak` folds
+    // non-ASCII bytes in its rendering, so the pin checks the
+    // name's wording up to the ellipsis rather than the folded
+    // bytes; the projection's label itself carries the real text.)
+    let _ = h.dispatch(mut rt, Msg.StopRun)
+    let _ = settle(mut h, mut rt)
+    let stopping = spoken(mut h, composer_action_id())
+    assert stopping.starts_with("Stopping") && stopping != "group"
+}
+
+test "talkback names: the hire sheet's disabled Hire still speaks its name" {
+    let (rt, h) = boot_signed_in()
+    let _ = settle(mut h, mut rt)
+    let _ = h.dispatch(mut rt, Msg.HireOpen)
+    let _ = settle(mut h, mut rt)
+    let panel = overlay_root().child("hire_sheet").child("hire_sheet_panel")
+    assert spoken(mut h, hire_field_id()) == "Agent name, text field"
+    // No name typed: Hire is disabled, and its name still speaks.
+    assert spoken(mut h, panel.child("hire_submit")) == "Hire, group"
+    assert spoken(mut h, panel.child("hire_cancel")) == "Cancel, button"
+}

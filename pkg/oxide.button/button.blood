@@ -168,4 +168,11 @@ fn draw_button<Msg>(
     if enabled {
         v.on_click(move msg)
     }
+    // The label is the button's accessible name in both states: a
+    // disabled button carries no click, and the engine derives a
+    // click node's name from its text only when the node is
+    // clickable, so without this a disabled button (the composer's
+    // Send with an empty draft, a busy submit) projects as an
+    // unnamed group to a screen reader.
+    v.describe_label(label)
 }

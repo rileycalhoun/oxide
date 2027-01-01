@@ -171,6 +171,42 @@ test "wheel input scrolls the list and the offset survives a redraw" {
     assert first_again.y == first_after.y
 }
 
+test "a touch pan scrolls the list like the wheel does" {
+    let (rt, h) = boot_rows()
+    let _ = h.step(mut rt)
+    let root = rows_root()
+    let first_before = h.expect_rect(root.child(row_key(0u64)))
+    let last_before = h.expect_rect(root.child(row_key(9u64)))
+    assert last_before.y + last_before.h > 480.0
+    // Touch scrolling reaches the scene as `ui.Input.Pan` — the
+    // input a host synthesizes from a finger drag (Android's
+    // BloodView sends it from its touch scroller). A raw pointer
+    // drag is not a scroll in this engine: down/move/up drives
+    // presses and drags of elements, never the scroll offset, so
+    // the pan input is the scriptable form of the gesture.
+    let _ = h.input(mut rt, ui.Input.Pan { x: 180.0, y: 240.0, dy: 120.0 })
+    // A pan runs through the engine's scroll spring with overscroll
+    // banding (a wheel lands at once): mid-flight the offset sits
+    // past the end of the content, and the spring settles it back
+    // to the clamp. Advance deterministic time until it rests.
+    let now: u64 = 0u64
+    for _ in 0..60 {
+        now += 16_666_667u64
+        let _ = h.tick(mut rt, now)
+    }
+    let _ = h.step(mut rt)
+    let first_after = h.expect_rect(root.child(row_key(0u64)))
+    let last_after = h.expect_rect(root.child(row_key(9u64)))
+    // The same clamp as the wheel: 120pt asked, 72pt of overflow
+    // held, the last row lands exactly at the viewport's bottom.
+    assert first_after.y == first_before.y - 72.0
+    assert last_after.y + last_after.h == 480.0
+    // And the offset survives a redraw, as with the wheel.
+    let _ = h.step(mut rt)
+    let first_again = h.expect_rect(root.child(row_key(0u64)))
+    assert first_again.y == first_after.y
+}
+
 test "the empty state shows its one line and its button, and the button delivers the caller's message" {
     let (rt, h) = boot_empty()
     let _ = h.step(mut rt)
