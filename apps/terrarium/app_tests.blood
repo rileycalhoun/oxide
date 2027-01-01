@@ -640,6 +640,115 @@ test "platform-editor snapshots fill the sign-up form and submit creates the acc
     assert rt.state.password.value == ""
 }
 
+// ---- Goya register regression: password identity, masking, and
+// isolation across the per-field editors ----
+//
+// The defect this guards: the Android entry once served every form
+// field from one shared native editor, so text typed at the
+// password field could be re-served into another field's editor,
+// exposing password characters in the clear. The per-field fix
+// (PR #26) gave each editable value its own editor, classified by
+// the app's published field ids and fed by that field's own change
+// message. These tests pin the three properties at the seams the
+// headless harness can reach: the password's text lands as the
+// password field's own real value (identity), what the scene draws
+// for it is the mask while it is hidden (masking), and no field's
+// edit — through the platform-editor seam or through scene focus —
+// ever lands in another field's state (isolation). The entry's JNI
+// routing itself is Android-only and cannot run here; the id
+// distinctness test pins the classification input it routes by.
+
+test "password identity and masking: the seam lands the real text in the password field, and the hidden display is mask only" {
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    // Filled the way the entry forwards it: one whole-value
+    // snapshot turned into the password field's own change message.
+    let .Some(pw) = editor_field_change(rt.state.password.value, "hunter2", 3u64) else { assert false }
+    let _ = h.dispatch(mut rt, Msg.PasswordChanged(move pw))
+    // Identity: the real text, in the password field's own state.
+    assert rt.state.password.value == "hunter2"
+    // Masking: hidden, and the state the component hands the engine
+    // to draw is one mask character per real character, with none
+    // of the real text in it.
+    assert !rt.state.password_shown
+    let display = oxide.field.masked_state(rt.state.password)
+    assert display.value == oxide.field.obscure("hunter2")
+    assert display.value == "•••••••"
+    assert !display.value.contains("hunter2")
+    // Shown: the toggle flips the state the draw reads, the value
+    // itself never changes, and hiding restores the masked display.
+    tap(mut h, mut rt, password_toggle_id())
+    assert rt.state.password_shown
+    assert rt.state.password.value == "hunter2"
+    tap(mut h, mut rt, password_toggle_id())
+    assert !rt.state.password_shown
+    assert oxide.field.masked_state(rt.state.password).value == "•••••••"
+}
+
+test "password isolation: a platform-editor edit for one field never lands in another field" {
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    let _ = h.dispatch(mut rt, Msg.ToggleCreate)
+    // The password first, with a sentinel no other field would
+    // hold: after its edit, every other field is still empty.
+    let .Some(pw) = editor_field_change(rt.state.password.value, "pw-secret", 11u64) else { assert false }
+    let _ = h.dispatch(mut rt, Msg.PasswordChanged(move pw))
+    assert rt.state.password.value == "pw-secret"
+    assert rt.state.email.value == "" && rt.state.invite.value == "" && rt.state.hire_name.value == ""
+    // Each other field's edit lands in its own state only, and the
+    // password survives all of them untouched.
+    let .Some(em) = editor_field_change(rt.state.email.value, "e@x.co", 12u64) else { assert false }
+    let _ = h.dispatch(mut rt, Msg.EmailChanged(move em))
+    assert rt.state.email.value == "e@x.co"
+    assert rt.state.password.value == "pw-secret" && rt.state.invite.value == "" && rt.state.hire_name.value == ""
+    let .Some(inv) = editor_field_change(rt.state.invite.value, "INV-9", 13u64) else { assert false }
+    let _ = h.dispatch(mut rt, Msg.InviteChanged(move inv))
+    assert rt.state.invite.value == "INV-9"
+    assert rt.state.password.value == "pw-secret" && rt.state.email.value == "e@x.co" && rt.state.hire_name.value == ""
+    let .Some(hn) = editor_field_change(rt.state.hire_name.value, "Newt", 14u64) else { assert false }
+    let _ = h.dispatch(mut rt, Msg.HireNameChanged(move hn))
+    assert rt.state.hire_name.value == "Newt"
+    assert rt.state.password.value == "pw-secret" && rt.state.email.value == "e@x.co" && rt.state.invite.value == "INV-9"
+    // A later password edit replaces the password and nothing else.
+    let .Some(pw2) = editor_field_change(rt.state.password.value, "pw-secret-2", 15u64) else { assert false }
+    let _ = h.dispatch(mut rt, Msg.PasswordChanged(move pw2))
+    assert rt.state.password.value == "pw-secret-2"
+    assert rt.state.email.value == "e@x.co" && rt.state.invite.value == "INV-9" && rt.state.hire_name.value == "Newt"
+}
+
+test "password isolation: scene typing goes only to the focused field" {
+    let (rt, h) = boot()
+    let _ = h.step(mut rt)
+    let _ = h.dispatch(mut rt, Msg.ToggleCreate)
+    tap(mut h, mut rt, signin_field("password"))
+    assert ui.Scene.focused(h.scene) == password_field_id()
+    let _ = h.text_input(mut rt, "hunter2")
+    assert rt.state.password.value == "hunter2"
+    assert rt.state.email.value == "" && rt.state.invite.value == ""
+    tap(mut h, mut rt, signin_field("email"))
+    assert ui.Scene.focused(h.scene) == email_field_id()
+    let _ = h.text_input(mut rt, "a@b.co")
+    assert rt.state.email.value == "a@b.co"
+    assert rt.state.password.value == "hunter2" && rt.state.invite.value == ""
+    tap(mut h, mut rt, signin_field("invite"))
+    assert ui.Scene.focused(h.scene) == invite_field_id()
+    let _ = h.text_input(mut rt, "INV-9")
+    assert rt.state.invite.value == "INV-9"
+    assert rt.state.password.value == "hunter2" && rt.state.email.value == "a@b.co"
+}
+
+test "password isolation: the published field ids are all distinct, so one editor can never serve two fields" {
+    // The entry classifies the focused element against these ids to
+    // pick the editor that serves it; any alias would re-create
+    // the shared-editor defect, so every pair must differ.
+    let ids = [invite_field_id(), email_field_id(), password_field_id(), hire_field_id(), composer_entry_id()]
+    for i in 0..ids.len() {
+        for j in 0..ids.len() {
+            if i != j { assert ids[i] != ids[j] }
+        }
+    }
+}
+
 test "focus meets the new screen's first control after the change, through the deferred command" {
     let (rt, h) = boot_signed_in()
     // Sign-in success recorded the list's first control; two updates
