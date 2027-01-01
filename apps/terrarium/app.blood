@@ -764,6 +764,13 @@ impl oxide.app.App<Msg> for TerrariumApp {
                         s.chat = .None
                     }
                     let _ = oxide.nav.Stack.pop(mut s.nav)
+                    // Land focus on the revealed screen's first
+                    // control, as every other screen change does
+                    // (Boot, sign-in, OpenAgent, the agent-gone
+                    // return). This arm missed it: focus stayed on
+                    // the popped screen's control, which is no
+                    // longer mounted.
+                    defer_focus(mut s, first_control(oxide.nav.Stack.current(s.nav)))
                 }
             }
             .EmailChanged(change) => {

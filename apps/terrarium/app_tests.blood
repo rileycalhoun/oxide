@@ -894,3 +894,59 @@ test "the password toggle flips visibility and focus never leaves the field" {
     assert !rt.state.password_shown
     assert ui.Scene.focused(h.scene) == password_field_id()
 }
+
+test "a 401 on a login call keeps an established session: the credential-failure carve-out" {
+    let (rt, h) = boot_signed_in()
+    let _ = settle(mut h, mut rt)
+    // The session stands: token held, three agents cached, list on
+    // screen. (The in-place half of wrong-password handling — the
+    // server's message on the form, the password cleared, no token
+    // stored, still on sign-in — is pinned by "bad credentials show
+    // the server message in place and stay on sign-in" above, from
+    // a signed-out start.)
+    assert rt.state.client.token == .Some("tok-1")
+    assert rt.state.agents.len() == 3u64
+    // A login call answered 401 unauthorized is a credential
+    // failure, not a dead session (the contract's carve-out): the
+    // response is handled by the auth arm, which records the
+    // server's message, and `end_session` must not run — the token
+    // and the cached agents survive and the screen does not move.
+    let _ = rt.state.client.login("riley@example.com", "wrong-password")
+    deliver(mut rt, .Login, err(401u64, "unauthorized", "invalid email or password"))
+    assert rt.state.auth_error == .Some("invalid email or password")
+    assert rt.state.client.token == .Some("tok-1")
+    assert rt.state.agents.len() == 3u64
+    assert oxide.nav.Stack.current(rt.state.nav) == Screen.AgentList
+}
+
+test "focus lands on each screen's first control after navigation, through the deferred command" {
+    let (rt, h) = boot()
+    // Boot records the sign-in screen's first control; the deferred
+    // drain takes two update cycles to issue the focus command.
+    let _ = h.dispatch(mut rt, Msg.Boot)
+    let _ = h.step(mut rt)
+    let _ = h.dispatch(mut rt, Msg.Noop)
+    let _ = h.dispatch(mut rt, Msg.Noop)
+    assert ui.Scene.focused(h.scene) == email_field_id()
+    // Sign in: the list's first control is the account button. (The
+    // sign-in landing itself is also pinned by the test at "focus
+    // meets the new screen's first control after the change".)
+    let (rt2, h2) = boot_signed_in()
+    let _ = settle(mut h2, mut rt2)
+    let _ = h2.dispatch(mut rt2, Msg.Noop)
+    let _ = h2.dispatch(mut rt2, Msg.Noop)
+    let account = root().child("home_bar").child("home_bar_account")
+    assert ui.Scene.focused(h2.scene) == account
+    // Open a chat: focus lands on the composer entry.
+    let _ = h2.dispatch(mut rt2, Msg.OpenAgent { agent_id: "a1", name: "Ada" })
+    deliver(mut rt2, .ListMessages, ok("{\"messages\":[]}"))
+    let _ = h2.dispatch(mut rt2, Msg.Noop)
+    let _ = h2.dispatch(mut rt2, Msg.Noop)
+    assert ui.Scene.focused(h2.scene) == composer_entry_id()
+    // Back (Escape, as the host's Back arrives): focus returns to
+    // the list's first control.
+    let _ = h2.key(mut rt2, ui.KeyIn.Escape, ui.Mods {})
+    let _ = h2.dispatch(mut rt2, Msg.Noop)
+    let _ = h2.dispatch(mut rt2, Msg.Noop)
+    assert ui.Scene.focused(h2.scene) == account
+}
